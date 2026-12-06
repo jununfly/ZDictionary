@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zdictionary/schema/sense.schema.json",
+  "title": "Sense manifest (sense.json)",
+  "description": "One manifest per sense (= word x domain). Holds sense-level facts that do not belong to any single language facet: the accepted-term mapping and the human semantic sign-off. See docs/zj-adr/0001 and 0002.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "domain", "equivalents", "langs", "alignment"],
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["1"] },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+(-[a-z0-9]+)*)+$",
+      "description": "Stable sense id, `<domain>/<sense-slug>`. The single key used by see_also and disambiguation."
+    },
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Must be a slug present in domains.json; the checker enforces membership."
+    },
+    "equivalents": {
+      "type": "object",
+      "description": "Accepted term per language, keyed by lang code. Each facet's frontmatter `word` must equal equivalents[lang].",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z0-9]+)*$" },
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "langs": {
+      "type": "array",
+      "description": "Facet languages present for this sense. The checker enforces this equals the set of <lang>.md files on disk and that each has a matching equivalents entry.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z]{2}(-[A-Z0-9]+)*$" }
+    },
+    "alignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reviewed_by", "reviewed_on"],
+      "description": "Human semantic sign-off. Machine-checkable structure is verified by the checker; only a human can assert zh/en are synonyms in this domain. Both null until a person signs off.",
+      "properties": {
+        "reviewed_by": { "type": ["string", "null"] },
+        "reviewed_on": { "type": ["string", "null"], "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": "1",
+  "_comment": "Controlled domain vocabulary. A sense's `domain` MUST be one of the slugs here. Adding a domain is a one-line PR; the checker rejects any dictionary/<slug>/ path whose slug is absent. Keep slugs kebab-case and stable — disambiguation pages and cross-references key on them.",
+  "domains": [
+    {
+      "slug": "ai-coding",
+      "en": "AI Coding",
+      "zh": "AI 编程"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zdictionary/schema/facet.schema.json",
+  "title": "Facet front matter (en.md / zh.md / ...)",
+  "description": "Per-language version of a sense. This schema covers the YAML front matter; the body sections and their cross-facet structural equality are enforced by the checker (they cannot be expressed in a per-file JSON Schema).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sense", "lang", "word", "status"],
+  "properties": {
+    "sense": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+(-[a-z0-9]+)*)+$",
+      "description": "Sense id this facet belongs to; must equal the manifest id and be derivable from the file path."
+    },
+    "lang": {
+      "type": "string",
+      "pattern": "^[a-z]{2}(-[A-Z0-9]+)*$",
+      "description": "Facet language code; must equal the filename stem (<lang>.md)."
+    },
+    "word": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The accepted term in this language; must equal the sense manifest's equivalents[lang]."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "ready"],
+      "description": "Facet-level maturity only. Sense-level alignment (single-lang / pending / aligned) is derived by the checker from the manifest, never stored here."
+    },
+    "see_also": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string" },
+      "description": "Sense ids this facet cross-references. The checker enforces targets exist and (for aligned senses) the set matches across facets."
+    }
+  }
+}

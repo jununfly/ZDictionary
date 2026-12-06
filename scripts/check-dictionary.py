@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""check-dictionary.py — the single, agent-agnostic gate for ZDictionary.
+
+The rules live HERE (and in schema/*.schema.json), not in any Agent rule file,
+so Claude Code, Codex, Cursor, CI, or a human are all held by the same failing
+exit code. Exit 0 = the dictionary is structurally clean; non-zero = your change
+broke a rule (see docs/zj-adr/0001 and 0002).
+
+Two layers:
+  1. Per-file shape  — each sense.json and each facet front matter is validated
+     against schema/sense.schema.json / schema/facet.schema.json using a minimal,
+     dependency-free JSON Schema subset engine (so the schema is the single source
+     of shape, never duplicated as hand-written assertions).
+  2. Cross-file structure — the things a per-file schema cannot see: facet files
+     vs the manifest's `langs`, `word` vs `equivalents[lang]`, `see_also` targets
+     existing, the controlled `domain` vocabulary, and (for a multi-facet sense)
+     the structural-equality rules of ADR 0002.
+
+Sense alignment state is DERIVED on read, never stored:
+  - one facet            -> single-lang   (legal, not "un-aligned")
+  - >=2 facets, structure ok, human signed off -> aligned
+  - otherwise            -> pending        (legal in-progress state, not an error)
+
+Usage:
+  python3 scripts/check-dictionary.py            # human-readable
+  python3 scripts/check-dictionary.py --json     # machine-readable report
+"""
+from __future__ import annotations
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DICT = ROOT / "dictionary"
+SCHEMA_DIR = ROOT / "schema"
+DOMAINS = ROOT / "domains.json"
+
+# --------------------------------------------------------------------------
+# Minimal JSON Schema (subset) engine — stdlib only.
+# Supports: type, required, properties, additionalProperties(false), enum,
+# pattern, items, minItems, maxItems, uniqueItems, minProperties,
+# propertyNames, minLength. Enough for schema/*.schema.json and nothing more;
+# unsupported keywords are ignored, so widening the schema is a no-op until the
+# engine learns the keyword (a lint gap, never a false pass).
+# --------------------------------------------------------------------------
+_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "null": type(None),
+}
+
+
+def _type_ok(value, spec):
+    kinds = spec if isinstance(spec, list) else [spec]
+    for k in kinds:
+        py = _TYPES.get(k)
+        if py is None:
+            continue
+        # bool is a subclass of int in Python; keep them distinct.
+        if k in ("integer", "number") and isinstance(value, bool):
+            continue
+        if isinstance(value, py):
+            return True
+    return False
+
+
+def _validate(value, schema, path, errors):
+    t = schema.get("type")
+    if t is not None and not _type_ok(value, t):
+        errors.append(f"{path}: expected type {t}, got {type(value).__name__}")
+        return  # shape mismatch — deeper checks on this node are meaningless
+
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path}: {value!r} not in enum {schema['enum']}")
+
+    if isinstance(value, str):
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            errors.append(f"{path}: {value!r} does not match {schema['pattern']!r}")
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            errors.append(f"{path}: length {len(value)} < minLength {schema['minLength']}")
+
+    if isinstance(value, dict):
+        if "minProperties" in schema and len(value) < schema["minProperties"]:
+            errors.append(f"{path}: {len(value)} props < minProperties {schema['minProperties']}")
+        for req in schema.get("required", []):
+            if req not in value:
+                errors.append(f"{path}: missing required key {req!r}")
+        props = schema.get("properties", {})
+        addl = schema.get("additionalProperties", True)
+        for key, sub in value.items():
+            if key in props:
+                _validate(sub, props[key], f"{path}.{key}", errors)
+            elif addl is False:
+                errors.append(f"{path}: unknown property {key!r} (additionalProperties:false)")
+            elif isinstance(addl, dict):
+                _validate(sub, addl, f"{path}.{key}", errors)
+        pn = schema.get("propertyNames")
+        if pn:
+            for key in value:
+                _validate(key, pn, f"{path}<{key}>", errors)
+
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            errors.append(f"{path}: {len(value)} items < minItems {schema['minItems']}")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(f"{path}: {len(value)} items > maxItems {schema['maxItems']}")
+        if schema.get("uniqueItems"):
+            seen = []
+            for it in value:
+                key = json.dumps(it, sort_keys=True) if isinstance(it, (dict, list)) else it
+                if key in seen:
+                    errors.append(f"{path}: duplicate item {it!r} (uniqueItems)")
+                seen.append(key)
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for i, it in enumerate(value):
+                _validate(it, items, f"{path}[{i}]", errors)
+
+
+# --------------------------------------------------------------------------
+# Front matter: a tiny YAML-subset parser (flat scalars + inline lists).
+# Deliberately no external dependency; facets keep front matter flat.
+# --------------------------------------------------------------------------
+def parse_front_matter(text):
+    if not text.startswith("---"):
+        return None, "no leading --- front matter block"
+    parts = re.split(r"^---\s*$", text, maxsplit=2, flags=re.MULTILINE)
+    # parts[0] == '' before first fence; parts[1] == body of front matter
+    if len(parts) < 3:
+        return None, "unterminated front matter block"
+    block = parts[1]
+    data = {}
+    for line in block.splitlines():
+        line = line.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^([A-Za-z0-9_]+):\s*(.*)$", line)
+        if not m:
+            return None, f"unparseable front matter line: {line!r}"
+        key, raw = m.group(1), m.group(2).strip()
+        data[key] = _parse_scalar_or_list(raw)
+    body = parts[2]
+    return (data, body), None
+
+
+def _parse_scalar_or_list(raw):
+    if raw.startswith("[") and raw.endswith("]"):
+        inner = raw[1:-1].strip()
+        if not inner:
+            return []
+        return [x.strip().strip("'\"") for x in inner.split(",")]
+    if raw == "":
+        return ""
+    return raw.strip("'\"")
+
+
+# --------------------------------------------------------------------------
+# Dictionary walk + cross-file structural rules
+# --------------------------------------------------------------------------
+AVOID_RE = re.compile(r"^\*?\*?Avoid:?\*?\*?", re.IGNORECASE | re.MULTILINE)
+USAGE_RE = re.compile(r"^\*?\*?Usage:?\*?\*?", re.IGNORECASE | re.MULTILINE)
+
+
+def _markers(body):
+    return {"avoid": bool(AVOID_RE.search(body)), "usage": bool(USAGE_RE.search(body))}
+
+
+def load_schemas():
+    out = {}
+    for name, fname in (("sense", "sense.schema.json"), ("facet", "facet.schema.json")):
+        p = SCHEMA_DIR / fname
+        if not p.is_file():
+            raise SystemExit(f"FATAL: missing schema {p}")
+        out[name] = json.loads(p.read_text(encoding="utf-8"))
+    return out
+
+
+def load_domains():
+    if not DOMAINS.is_file():
+        raise SystemExit("FATAL: missing domains.json")
+    doc = json.loads(DOMAINS.read_text(encoding="utf-8"))
+    return {d["slug"] for d in doc.get("domains", [])}, doc
+
+
+def sense_ids_present():
+    """Set of `<domain>/<slug>` ids that actually have a sense.json on disk."""
+    ids = set()
+    if not DICT.is_dir():
+        return ids
+    for dom in sorted(p for p in DICT.iterdir() if p.is_dir()):
+        for sense in sorted(p for p in dom.iterdir() if p.is_dir()):
+            if (sense / "sense.json").is_file():
+                ids.add(f"{dom.name}/{sense.name}")
+    return ids
+
+
+def check():
+    errors: list[str] = []
+    infos: list[str] = []
+    schemas = load_schemas()
+    valid_domains, _ = load_domains()
+    present_ids = sense_ids_present()
+
+    if not DICT.is_dir():
+        infos.append("no dictionary/ directory yet — nothing to check")
+        return errors, infos
+
+    for dom_dir in sorted(p for p in DICT.iterdir() if p.is_dir()):
+        if dom_dir.name not in valid_domains:
+            errors.append(
+                f"dictionary/{dom_dir.name}: domain not in domains.json "
+                f"(known: {sorted(valid_domains)})"
+            )
+        for sense_dir in sorted(p for p in dom_dir.iterdir() if p.is_dir()):
+            sid = f"{dom_dir.name}/{sense_dir.name}"
+            manifest = sense_dir / "sense.json"
+            if not manifest.is_file():
+                errors.append(f"{sid}: missing sense.json")
+                continue
+            try:
+                mdoc = json.loads(manifest.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as e:
+                errors.append(f"{sid}/sense.json: invalid JSON ({e})")
+                continue
+            merr: list[str] = []
+            _validate(mdoc, schemas["sense"], sid + "/sense.json", merr)
+            errors.extend(merr)
+
+            # id / domain / path coherence
+            if mdoc.get("id") != sid:
+                errors.append(f"{sid}/sense.json: id {mdoc.get('id')!r} != path {sid!r}")
+            if mdoc.get("domain") != dom_dir.name:
+                errors.append(
+                    f"{sid}/sense.json: domain {mdoc.get('domain')!r} != dir {dom_dir.name!r}"
+                )
+
+            eq = mdoc.get("equivalents") or {}
+            declared_langs = mdoc.get("langs") or []
+
+            # facet files on disk
+            facets = {}  # lang -> (doc, body, path)
+            for md in sorted(sense_dir.glob("*.md")):
+                lang = md.stem
+                fm = parse_front_matter(md.read_text(encoding="utf-8"))
+                parsed, err = fm
+                if err:
+                    errors.append(f"{sid}/{md.name}: {err}")
+                    continue
+                fdoc, body = parsed
+                ferr: list[str] = []
+                _validate(fdoc, schemas["facet"], f"{sid}/{md.name}:", ferr)
+                errors.extend(ferr)
+                facets[lang] = (fdoc, body, md)
+
+            # langs == facet files on disk
+            disk_langs = set(facets)
+            if set(declared_langs) != disk_langs:
+                errors.append(
+                    f"{sid}: sense.langs {sorted(declared_langs)} != facet files {sorted(disk_langs)}"
+                )
+
+            # each facet: sense==id, lang==stem, word==equivalents[lang]
+            for lang, (fdoc, _body, _md) in facets.items():
+                if fdoc.get("sense") != sid:
+                    errors.append(f"{sid}/{lang}.md: sense {fdoc.get('sense')!r} != {sid!r}")
+                if fdoc.get("lang") != lang:
+                    errors.append(f"{sid}/{lang}.md: lang {fdoc.get('lang')!r} != filename stem {lang!r}")
+                if lang not in eq:
+                    errors.append(f"{sid}: no equivalents[{lang!r}] for facet")
+                elif fdoc.get("word") != eq[lang]:
+                    errors.append(
+                        f"{sid}/{lang}.md: word {fdoc.get('word')!r} != equivalents[{lang}] {eq[lang]!r}"
+                    )
+                # see_also targets resolve
+                for ref in fdoc.get("see_also", []) or []:
+                    if ref not in present_ids:
+                        errors.append(f"{sid}/{lang}.md: see_also target {ref!r} not a registered sense")
+
+            derived = derive_alignment(sid, facets, mdoc, errors)
+            infos.append(f"{sid}: {len(disk_langs)} facet(s) -> {derived}")
+
+    return errors, infos
+
+
+def derive_alignment(sid, facets, mdoc, errors):
+    langs = sorted(facets)
+    reviewed = bool((mdoc.get("alignment") or {}).get("reviewed_by"))
+    if len(langs) <= 1:
+        # single-lang is legal; a review is meaningless with one facet.
+        if reviewed:
+            errors.append(f"{sid}: alignment.reviewed_by set but sense has one facet (single-lang)")
+        return "single-lang"
+    # >=2 facets: structural equality (ADR 0002) — checked here; a failure is an error.
+    marker_sets = {lang: _markers(facets[lang][1]) for lang in langs}
+    ref = marker_sets[langs[0]]
+    for lang in langs[1:]:
+        if marker_sets[lang] != ref:
+            errors.append(
+                f"{sid}: section markers differ across facets — "
+                f"{langs[0]}={ref} vs {lang}={marker_sets[lang]} (aligned senses need identical shape)"
+            )
+    see = {lang: frozenset(facets[lang][0].get("see_also", []) or []) for lang in langs}
+    base = see[langs[0]]
+    for lang in langs[1:]:
+        if see[lang] != base:
+            errors.append(
+                f"{sid}: see_also sets differ across facets — {langs[0]}={sorted(base)} vs {sorted(see[lang])}"
+            )
+    struct_ok = not any(sid in e or e.startswith(sid + ":") for e in errors)
+    return "aligned" if (struct_ok and reviewed) else "pending"
+
+
+def main(argv):
+    as_json = "--json" in argv
+    errors, infos = check()
+    if as_json:
+        print(json.dumps({"ok": not errors, "errors": errors, "senses": infos}, ensure_ascii=False, indent=2))
+    else:
+        for i in infos:
+            print(f"  · {i}")
+        if errors:
+            print(f"\nFAIL — {len(errors)} error(s):", file=sys.stderr)
+            for e in errors:
+                print(f"  ✗ {e}", file=sys.stderr)
+        else:
+            print(f"\nOK — dictionary clean ({len(infos)} sense(s) checked).")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
