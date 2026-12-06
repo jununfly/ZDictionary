@@ -1,0 +1,5 @@
+# zj-dp-driven process-zone carrier: the .sqlite, its .lock/.events.jsonl sidecars,
+# and the regenerable .mmd/.html views are process fuel (skill design §5.3) — never
+# durable, never committed. The scoped .md corpus is likewise per-run planning material;
+# promote durable content via /zj-docs-ontology at closeout, then it lands under docs/.
+docs/plans/dp-driven/
