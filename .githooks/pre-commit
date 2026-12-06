@@ -1,0 +1,6 @@
+#!/bin/sh
+# Opt-in local mirror of CI's content gate. Enable with:
+#   git config core.hooksPath .githooks
+# The authoritative gate is the `check` GitHub Actions workflow — this hook is a
+# convenience so an agent/human catches a break before pushing.
+exec python3 scripts/check-dictionary.py

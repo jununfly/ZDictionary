@@ -22,8 +22,9 @@ Sense alignment state is DERIVED on read, never stored:
   - otherwise            -> pending        (legal in-progress state, not an error)
 
 Usage:
-  python3 scripts/check-dictionary.py            # human-readable
+  python3 scripts/check-dictionary.py            # human-readable, repo root
   python3 scripts/check-dictionary.py --json     # machine-readable report
+  python3 scripts/check-dictionary.py --root DIR # check another tree (self-test)
 """
 from __future__ import annotations
 import json
@@ -31,10 +32,15 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-DICT = ROOT / "dictionary"
-SCHEMA_DIR = ROOT / "schema"
-DOMAINS = ROOT / "domains.json"
+# Paths are resolved per run (see `resolve_paths`), never frozen to the file's
+# own location, so the checker can be pointed at a synthetic tree by the
+# self-test without mutating the repo.
+def resolve_paths(root: Path):
+    return {
+        "dict": root / "dictionary",
+        "schema": root / "schema",
+        "domains": root / "domains.json",
+    }
 
 # --------------------------------------------------------------------------
 # Minimal JSON Schema (subset) engine — stdlib only.
@@ -170,24 +176,24 @@ def _markers(body):
     return {"avoid": bool(AVOID_RE.search(body)), "usage": bool(USAGE_RE.search(body))}
 
 
-def load_schemas():
+def load_schemas(schema_dir: Path):
     out = {}
     for name, fname in (("sense", "sense.schema.json"), ("facet", "facet.schema.json")):
-        p = SCHEMA_DIR / fname
+        p = schema_dir / fname
         if not p.is_file():
             raise SystemExit(f"FATAL: missing schema {p}")
         out[name] = json.loads(p.read_text(encoding="utf-8"))
     return out
 
 
-def load_domains():
-    if not DOMAINS.is_file():
+def load_domains(domains_path: Path):
+    if not domains_path.is_file():
         raise SystemExit("FATAL: missing domains.json")
-    doc = json.loads(DOMAINS.read_text(encoding="utf-8"))
+    doc = json.loads(domains_path.read_text(encoding="utf-8"))
     return {d["slug"] for d in doc.get("domains", [])}, doc
 
 
-def sense_ids_present():
+def sense_ids_present(DICT: Path):
     """Set of `<domain>/<slug>` ids that actually have a sense.json on disk."""
     ids = set()
     if not DICT.is_dir():
@@ -199,12 +205,14 @@ def sense_ids_present():
     return ids
 
 
-def check():
+def check(root: Path):
     errors: list[str] = []
     infos: list[str] = []
-    schemas = load_schemas()
-    valid_domains, _ = load_domains()
-    present_ids = sense_ids_present()
+    paths = resolve_paths(root)
+    DICT, SCHEMA_DIR, DOMAINS = paths["dict"], paths["schema"], paths["domains"]
+    schemas = load_schemas(SCHEMA_DIR)
+    valid_domains, _ = load_domains(DOMAINS)
+    present_ids = sense_ids_present(DICT)
 
     if not DICT.is_dir():
         infos.append("no dictionary/ directory yet — nothing to check")
@@ -317,7 +325,10 @@ def derive_alignment(sid, facets, mdoc, errors):
 
 def main(argv):
     as_json = "--json" in argv
-    errors, infos = check()
+    root = Path(__file__).resolve().parent.parent
+    if "--root" in argv:
+        root = Path(argv[argv.index("--root") + 1]).resolve()
+    errors, infos = check(root)
     if as_json:
         print(json.dumps({"ok": not errors, "errors": errors, "senses": infos}, ensure_ascii=False, indent=2))
     else:

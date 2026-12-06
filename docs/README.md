@@ -30,14 +30,19 @@ are not unmapped):
 - [Triage Labels](agreements/agent-workflow/triage-labels.md)
 - [Documentation Entry Points](agreements/agent-workflow/domain.md)
 
+References (supporting lookup surfaces):
+
+- [Lookup & i18n fallback rule](references/i18n-lookup.md)
+
 ## Categories
 
 Long-lived (durable):
 
 - `zj-adr` — one long-lived decision, its verdict and reasons. In use.
 - `designs` — why one option was chosen among alternatives. Adopted, empty.
-- `references` — lookup surface for current facts (the facet/sense schema, the
-  read/lookup rule) once they exist in code. Adopted, empty.
+- `references` — lookup surface for current facts. In use (the i18n
+  read/lookup rule). Schema/checker facts are owned by the code in `schema/` and
+  `scripts/`, documented by pointer only.
 - `agreements` — contracts between parties (the zh↔en alignment contract).
   Adopted, empty.
 - `architecture` — what the system now is, once the schema/checker/import

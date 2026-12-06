@@ -1,0 +1,20 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  dictionary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # content gate: the committed dictionary must be structurally clean
+      - name: check-dictionary
+        run: python3 scripts/check-dictionary.py
+      # gate-of-the-gate: the checker must still reject bad input
+      - name: selftest-checker
+        run: python3 scripts/selftest-check-dictionary.py

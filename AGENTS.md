@@ -21,17 +21,31 @@ failing check.
 3. Run the validator after editing; treat a non-zero exit as your own failure:
 
    ```sh
-   python3 scripts/check-dictionary.py
+   python3 scripts/check-dictionary.py        # content gate: dictionary is clean
+   python3 scripts/gen-index.py               # refresh index/<word>.md disambiguation
+   python3 scripts/selftest-check-dictionary.py  # gate-of-the-gate (CI runs all three)
    ```
 
-   (The checker is scaffolded during the build phase; until it exists the docs
-   governance check below is the one that is live.)
+   The checker derives sense state (`single-lang` / `pending` / `aligned`) and is
+   the only authority for it. Never set `sense.json.alignment.reviewed_by` yourself
+   to force `aligned` — semantic sign-off is a human act (ADR 0002).
 4. For documentation-system changes (adding categories, retiring pages, resolving
-   authority conflicts) run:
+   authority conflicts) run the docs governance check:
 
    ```sh
    python3 skills/codebase-docs/zj-docs-ontology/scripts/docs_governance.py . --validate
    ```
+
+## Layout & tools (single homes)
+
+- `domains.json` — the controlled domain vocabulary. A sense's `domain` must be a
+  slug here; the checker rejects paths outside it.
+- `schema/sense.schema.json`, `schema/facet.schema.json` — the per-file shape
+  contract. The checker is a subset engine over these; widen a rule in the schema,
+  not in prose.
+- `scripts/check-dictionary.py` — the one structural gate (also derives sense state).
+- `scripts/gen-index.py` — writes `index/<word>.md` disambiguation pages (derived, committed).
+- `docs/references/i18n-lookup.md` — the read / facet-fallback rule.
 
 ## Agent skills
 
