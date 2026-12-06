@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/next-token-prediction",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Next-token prediction"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

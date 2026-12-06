@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/attention-relationship",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Attention relationship"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

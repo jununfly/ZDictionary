@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/dx",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "DX"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

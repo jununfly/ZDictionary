@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/spec",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Spec"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

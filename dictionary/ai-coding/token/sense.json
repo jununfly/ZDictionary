@@ -2,7 +2,16 @@
   "schema_version": "1",
   "id": "ai-coding/token",
   "domain": "ai-coding",
-  "equivalents": { "en": "token", "zh": "词元" },
-  "langs": ["en", "zh"],
-  "alignment": { "reviewed_by": null, "reviewed_on": null }
+  "equivalents": {
+    "en": "Token",
+    "zh": "词元"
+  },
+  "langs": [
+    "en",
+    "zh"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
 }

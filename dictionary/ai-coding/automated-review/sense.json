@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/automated-review",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Automated review"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

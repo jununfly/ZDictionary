@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/progressive-disclosure",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Progressive disclosure"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

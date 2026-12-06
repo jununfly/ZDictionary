@@ -3,8 +3,9 @@ sense: ai-coding/token
 lang: zh
 word: 词元
 status: ready
-see_also: [ai-coding/context-window]
+see_also: [ai-coding/context-window, ai-coding/input-tokens, ai-coding/model, ai-coding/next-token-prediction, ai-coding/output-tokens, ai-coding/training]
 ---
+
 # 词元
 
 模型真正读写的单位——比词小，但也不是字符。文本在进入模型前先由分词器切成

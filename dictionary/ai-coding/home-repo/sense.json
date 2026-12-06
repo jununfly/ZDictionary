@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/home-repo",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Home Repo"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

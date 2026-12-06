@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/clearing",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Clearing"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

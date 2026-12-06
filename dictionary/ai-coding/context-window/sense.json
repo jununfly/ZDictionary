@@ -2,7 +2,14 @@
   "schema_version": "1",
   "id": "ai-coding/context-window",
   "domain": "ai-coding",
-  "equivalents": { "en": "context window" },
-  "langs": ["en"],
-  "alignment": { "reviewed_by": null, "reviewed_on": null }
+  "equivalents": {
+    "en": "Context window"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
 }

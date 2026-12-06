@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/tool-call",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Tool call"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

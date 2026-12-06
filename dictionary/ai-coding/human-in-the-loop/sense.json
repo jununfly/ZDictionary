@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/human-in-the-loop",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Human-in-the-loop"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

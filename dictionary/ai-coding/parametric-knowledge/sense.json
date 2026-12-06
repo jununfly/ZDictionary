@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/parametric-knowledge",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Parametric knowledge"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

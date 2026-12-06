@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/effort",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Effort"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

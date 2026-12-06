@@ -2,7 +2,14 @@
   "schema_version": "1",
   "id": "ai-coding/agent",
   "domain": "ai-coding",
-  "equivalents": { "en": "agent" },
-  "langs": ["en"],
-  "alignment": { "reviewed_by": null, "reviewed_on": null }
+  "equivalents": {
+    "en": "Agent"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
 }

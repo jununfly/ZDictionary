@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/dark-factory",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Dark factory"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

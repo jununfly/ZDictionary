@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/memory-system",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Memory system"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

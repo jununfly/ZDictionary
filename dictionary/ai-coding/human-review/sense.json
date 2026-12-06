@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/human-review",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Human review"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

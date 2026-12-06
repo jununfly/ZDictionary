@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/smart-zone",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Smart zone"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

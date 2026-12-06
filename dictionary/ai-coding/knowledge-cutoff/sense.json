@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "id": "ai-coding/knowledge-cutoff",
+  "domain": "ai-coding",
+  "equivalents": {
+    "en": "Knowledge cutoff"
+  },
+  "langs": [
+    "en"
+  ],
+  "alignment": {
+    "reviewed_by": null,
+    "reviewed_on": null
+  }
+}

@@ -1,26 +1,24 @@
 ---
 sense: ai-coding/token
 lang: en
-word: token
+word: Token
 status: ready
-see_also: [ai-coding/context-window]
+see_also: [ai-coding/context-window, ai-coding/input-tokens, ai-coding/model, ai-coding/next-token-prediction, ai-coding/output-tokens, ai-coding/training]
 ---
-# token
+# Token
 
-The chunk a model actually reads and writes — smaller than a word but not a
-character. Text is cut into tokens by a tokenizer before the model ever sees it,
-so the [context window](../context-window/en.md), the price, and the speed of a
-request are all measured in this unit rather than in words or bytes.
+The atomic unit a [model](../model/en.md) reads and writes. Roughly word-sized but not exactly — common words are one token, rare or long ones split into several. [Context window](../context-window/en.md) size, cost, and latency are all counted in tokens.
 
-Uncommon strings — identifiers, hashes, base64 — split into far more tokens than
-they look like, which is why a short file can be expensive.
+Text becomes tokens via a tokenizer: a fixed vocabulary of tens of thousands of fragments, learned before [training](../training/en.md), that splits any input into a sequence of vocabulary entries. The model never sees characters or words — every piece of text is converted to tokens on the way in, and [next-token prediction](../next-token-prediction/en.md) produces output one token at a time on the way out.
 
-**Avoid:** treating "token" as "word". They do not line up, and cost/latency are
-counted per token, so the word count will mislead you.
+As a rule of thumb, a token is about three-quarters of an English word, so a thousand tokens is roughly 750 words. Code is less predictable: common keywords and idioms tokenize compactly, while generated identifiers, hashes, base64 blobs, and minified output split into many tokens per "word". The pattern: text that appeared often in the tokenizer's source material gets short, efficient encodings; text that didn't gets chopped into many small pieces. A hash like `a3f9c2e1` never appeared anywhere, so it splits into many tokens, while `function` is one. This is why a small-looking file full of unusual strings can occupy a surprising share of the context window.
+
+Tokens are the unit everything else is measured in. Cost is per token — providers bill [input tokens](../input-tokens/en.md) and [output tokens](../output-tokens/en.md) separately. Speed is tokens per second, since output is generated one token at a time. And the context window is a fixed number of tokens, so the token count of your files decides how much fits.
+
+**Avoid:** "word" — token boundaries don't match word boundaries, and tokens-per-second / tokens-per-dollar are the units that actually matter.
 
 **Usage:**
 
-"How is a tiny JSON blob costing so much?"
+"How big is this prompt going to be?"
 
-"Its key names are unusual, so the tokenizer shredded them — count the tokens,
-not the words."
+"Run it through the tokenizer — the schema's compact but the JSON keys are weird, so they'll split into more tokens than you think."
