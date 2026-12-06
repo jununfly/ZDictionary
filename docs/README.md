@@ -38,22 +38,31 @@ References (supporting lookup surfaces):
 
 Long-lived (durable):
 
-- `zj-adr` — one long-lived decision, its verdict and reasons. In use.
-- `designs` — why one option was chosen among alternatives. Adopted, empty.
-- `references` — lookup surface for current facts. In use (the i18n
-  read/lookup rule). Schema/checker facts are owned by the code in `schema/` and
-  `scripts/`, documented by pointer only.
-- `agreements` — contracts between parties (the zh↔en alignment contract).
-  Adopted, empty.
-- `architecture` — what the system now is, once the schema/checker/import
-  pipeline is built. Adopted, empty.
+- `zj-adr` — one long-lived decision, its verdict and reasons. In use
+  (0001 sense-atomic-unit, 0002 alignment-model). This is where every "why we
+  chose X" fact lives.
+- `references` — lookup surface for current facts. In use (the i18n read/lookup
+  rule). Schema/checker facts are owned by the code in `schema/` and `scripts/`,
+  documented by pointer only.
+- `agreements` — contracts between parties. In use (agent-workflow: issue
+  tracker, triage labels, documentation entry points). The zh↔en alignment
+  contract is a decision, so it lives in `zj-adr` (0002), not here.
+- `architecture` — what the system now is. Adopted, ready to populate: the
+  schema + checker + import pipeline now exists, so an overview page is a
+  real on-demand addition (lazy — created when written, not before).
 
 Process material (not durable):
 
-- `plans` — work in progress with an end condition. Adopted, empty.
-- `zj-retros` — closeout of finished work. Adopted, empty.
+- `plans` — work in progress with an end condition. In use (the `zj-dp-driven`
+  process zone under `docs/plans/dp-driven/`, gitignored — carrier fuel, never a
+  durable page).
+- `zj-retros` — closeout of finished work. Adopted, lazy (filled at a closeout).
 
-Not used: `methods`, `prds`, `benchmarks`, `ontology`.
+Not used: `designs` (every design rationale here is a long-lived decision and
+belongs in `zj-adr`; a second "why" bucket would give the same fact two homes),
+`methods` (operating steps belong in `AGENTS.md`, which agents actually load),
+`prds`, `benchmarks`, `ontology`.
+
 
 ## Pointer rules
 
