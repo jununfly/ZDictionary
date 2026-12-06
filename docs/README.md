@@ -34,6 +34,10 @@ References (supporting lookup surfaces):
 
 - [Lookup & i18n fallback rule](references/i18n-lookup.md)
 
+Architecture (supporting — what the system is, not why):
+
+- [Architecture overview](architecture/overview.md)
+
 ## Categories
 
 Long-lived (durable):
@@ -47,9 +51,7 @@ Long-lived (durable):
 - `agreements` — contracts between parties. In use (agent-workflow: issue
   tracker, triage labels, documentation entry points). The zh↔en alignment
   contract is a decision, so it lives in `zj-adr` (0002), not here.
-- `architecture` — what the system now is. Adopted, ready to populate: the
-  schema + checker + import pipeline now exists, so an overview page is a
-  real on-demand addition (lazy — created when written, not before).
+- `architecture` — what the system now is. In use (the overview page).
 
 Process material (not durable):
 
