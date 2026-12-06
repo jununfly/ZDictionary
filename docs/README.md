@@ -23,6 +23,13 @@ before.
   role: primary
   authority-id: docs.adr.alignment-model
 
+Operational agreements (supporting, no authority binding — registered so they
+are not unmapped):
+
+- [Issue tracker: GitHub](agreements/agent-workflow/issue-tracker.md)
+- [Triage Labels](agreements/agent-workflow/triage-labels.md)
+- [Documentation Entry Points](agreements/agent-workflow/domain.md)
+
 ## Categories
 
 Long-lived (durable):
