@@ -1,0 +1,206 @@
+"""Tool registry for the ZDict runtime MCP shell.
+
+tk0 = shell + registration. Two things live here:
+
+1. The tool surface declared in `docs/plans/zdict-runtime/design-overview.md` §6
+   (12 tools), each with an MCP ``inputSchema`` and a placeholder handler that
+   returns a structured ``not_implemented`` result — never a silent success.
+   The concrete handler logic lands in later tickets (tasks 2-9).
+
+2. The *reuse seams* the spec names ("a Python-stdlib shell that shells out to
+   ``git`` and imports/reuses the existing structural checker"):
+   ``load_checker`` / ``check_gate`` (in-process importlib over the hyphenated
+   ``check-dictionary.py``) and ``run_git``. tk0 wires these so later handlers
+   plug in without touching the protocol loop; no tk0 handler calls them yet.
+
+Draft signatures: §6 marks them "签名待评审" — the schemas are structural
+placeholders, not a frozen contract.
+"""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+# --- reuse seams (stdlib only; ADR 0003 L46-47, spec L128-130) ---------------
+
+# This package lives at <repo>/scripts/zdict-mcp/, so repo root is two up.
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+CHECKER_PATH = REPO_ROOT / "scripts" / "check-dictionary.py"
+
+CHECKER_MODULE_NAME = "zdict_check_dictionary"  # import-statement-unsafe name (hyphen)
+
+
+def load_checker():
+    """Import the single structural checker by file path.
+
+    ``check-dictionary.py`` has a hyphenated filename and cannot be addressed by
+    an ``import`` statement, so load it via importlib. Returns the module (which
+    exposes ``check(root) -> (errors, infos)``). This is the *only* validator —
+    the runtime never forks a second one.
+    """
+    spec = importlib.util.spec_from_file_location(CHECKER_MODULE_NAME, CHECKER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load checker at {CHECKER_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_gate(root):
+    """Run the structural gate over a tree and return ``(errors, infos)``.
+
+    Delegates entirely to the checker's ``check``. The gate validates *structure
+    only* — it never derives or writes ``alignment.reviewed_by`` (ADR 0002).
+    """
+    return load_checker().check(Path(root))
+
+
+def run_git(args, cwd=None):
+    """Shell out to ``git`` (stateless helper for later tickets).
+
+    tk0 registers the seam but does not invoke it; ``sync_base`` (task 2) and
+    the proposal/PR tools (tasks 3-6) are its first callers.
+    """
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(Path(cwd) if cwd else REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+
+
+# --- not_implemented contract (honest: registered != implemented) ------------
+
+NOT_IMPLEMENTED_CODE = "not_implemented"
+
+
+def _not_implemented(name):
+    """An MCP tool *result* (isError=true), not a JSON-RPC error.
+
+    The tool is registered (discoverable via tools/list), but its handler is a
+    placeholder until a later ticket implements it. Returning a result rather
+    than a transport error keeps the distinction: unknown tool name is a
+    JSON-RPC error, known-but-unimplemented tool is this result.
+    """
+    return {
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    f"{NOT_IMPLEMENTED_CODE}: MCP tool '{name}' is registered but its "
+                    "handler lands in a later ticket (see "
+                    "docs/plans/dp-driven/zdict-runtime/tickets.md)."
+                ),
+            }
+        ],
+        "isError": True,
+    }
+
+
+def _stub(name):
+    return lambda arguments: _not_implemented(name)
+
+
+# --- tool surface (§6). name / description / inputSchema. -------------------
+
+_OBJECT = "object"
+
+
+def _schema(properties, required=()):
+    doc = {"type": _OBJECT, "properties": dict(properties)}
+    if required:
+        doc["required"] = list(required)
+    doc["additionalProperties"] = False
+    return doc
+
+
+# Read tools (Q8 / Q15).
+LOOKUP_SCHEMA = _schema(
+    {"word": {"type": "string"}, "domain": {"type": "string"}, "facet": {"type": "string"}},
+    required=["word"],
+)
+LIST_DOMAIN_SCHEMA = _schema({"domain": {"type": "string"}}, required=["domain"])
+SCAN_SCHEMA = _schema({"word": {"type": "string"}}, required=["word"])
+SEARCH_BY_STATE_SCHEMA = _schema(
+    {"state": {"type": "string", "enum": ["pending", "divergent", "stale"]}},
+    required=["state"],
+)
+REVIEW_DIFF_SCHEMA = _schema({"actor": {"type": "string"}})
+
+# Write tools — proposal intents (Q9 / Q14 / Q19).
+PROPOSE_ADD_SCHEMA = _schema(
+    {"sense": {"type": _OBJECT}, "facets": {"type": _OBJECT}},
+    required=["sense", "facets"],
+)
+PROPOSE_REVISE_SCHEMA = _schema(
+    {"unit": {"type": "string"}, "changes": {"type": _OBJECT}},
+    required=["unit", "changes"],
+)
+PROPOSE_DEPRECATE_SCHEMA = _schema(
+    {
+        "unit": {"type": "string"},
+        "avoid": {"type": "string"},
+        "usage": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    required=["unit"],
+)
+PROPOSE_RETRACT_SCHEMA = _schema(
+    {"unit": {"type": "string"}, "facet": {"type": "string"}, "reason": {"type": "string"}},
+    required=["unit"],
+)
+
+# Refs / branch tools (Q17 / Q21).
+SYNC_BASE_SCHEMA = _schema({})
+REBASE_BRANCH_SCHEMA = _schema({})
+
+# External write (Q11 — open a PR, never merge).
+OPEN_PR_SCHEMA = _schema({"actor": {"type": "string"}})
+
+TOOL_SPECS = [
+    # (name, description, inputSchema)
+    ("lookup", "Read a sense (word × domain): base content + pending proposals (actor/intent/⚠flags).", LOOKUP_SCHEMA),
+    ("list_domain", "List all senses in a domain with derived state.", LIST_DOMAIN_SCHEMA),
+    ("scan", "Scan a word across all domains (homograph disambiguation).", SCAN_SCHEMA),
+    ("search_by_state", "Filter units by state ∈ {pending, divergent, stale}.", SEARCH_BY_STATE_SCHEMA),
+    ("review_diff", "Union of local actor branches vs base, per unit, with ⚠divergent/stale.", REVIEW_DIFF_SCHEMA),
+    ("propose_add", "Propose a new sense; hard structural gate at append.", PROPOSE_ADD_SCHEMA),
+    ("propose_revise", "Propose editing a facet's content; gated commit on the actor branch.", PROPOSE_REVISE_SCHEMA),
+    ("propose_deprecate", "Propose marking a term obsolete via avoid/usage (no delete).", PROPOSE_DEPRECATE_SCHEMA),
+    ("propose_retract", "Propose a tombstone (branch deletes files; real removal at merge).", PROPOSE_RETRACT_SCHEMA),
+    ("sync_base", "Advance LocalDictBase via explicit fetch (flock), recompute divergent/stale.", SYNC_BASE_SCHEMA),
+    ("rebase_branch", "Rebase only the caller's branch onto the new base + re-run gate. Never implicit.", REBASE_BRANCH_SCHEMA),
+    ("open_pr", "Push the actor branch + render |unit|base|diff| PR table. Opens, never merges.", OPEN_PR_SCHEMA),
+]
+
+# name -> (description, inputSchema, handler)
+TOOLS = {name: (desc, schema, _stub(name)) for name, desc, schema in TOOL_SPECS}
+
+# Stable identifier list (tests assert against this, not a hand-count).
+TOOL_NAMES = [name for name, _d, _s in TOOL_SPECS]
+
+
+def list_tools():
+    """Return the ``tools/list`` payload array."""
+    return [
+        {"name": name, "description": desc, "inputSchema": schema}
+        for name, desc, schema in TOOL_SPECS
+    ]
+
+
+def is_registered(name):
+    return name in TOOLS
+
+
+def dispatch(name, arguments):
+    """Route a tools/call to its handler.
+
+    Raises ``KeyError`` for an unknown tool (the server maps that to a JSON-RPC
+    invalid-params error); a known tool returns its handler's result (for tk0,
+    always the not_implemented result).
+    """
+    if name not in TOOLS:
+        raise KeyError(name)
+    return TOOLS[name][2](arguments or {})
