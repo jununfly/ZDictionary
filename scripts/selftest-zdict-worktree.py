@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for tk2 git primitives.
+"""selftest-zdict-worktree.py — gate-of-the-gate for tk2/tk7 git primitives.
 
 Covers the *internal* primitives (worktree lifecycle, sync lock, fetch-under-
-lock) at the git-visible-outcome level, per the tk1 decision: no MCP-seam
-exposure yet (sync_base/propose handlers stay not_implemented until tk8/tk10).
+lock, LocalDictBase define/resolve) at the git-visible-outcome level, per the
+tk1/tk2 decision: no MCP-seam exposure yet (sync_base/lookup/propose handlers
+stay not_implemented until tk8/tk10/tk14 wire them).
 
 Everything runs against throwaway temp repos — **never the real clone**. The
 final guard asserts the real repo still has no ``.git/zdict`` side effects.
@@ -27,6 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_DIR))
 
 import actor  # noqa: E402
+import base  # noqa: E402
 import lock  # noqa: E402
 import sync  # noqa: E402
 import worktree  # noqa: E402
@@ -53,6 +55,14 @@ def check(name, cond, detail=""):
     else:
         print(f"  FAIL- {name}  {detail}")
         _failures.append(name)
+
+
+def _raises(exc, fn, *a, **k):
+    try:
+        fn(*a, **k)
+        return False
+    except exc:
+        return True
 
 
 def g(args, cwd, *, check_ok=True):
@@ -191,6 +201,44 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk2-") as tmp:
           g(["rev-parse", "main"], cwd=repo).stdout.strip() == old_remote,
           "tk2 must not move base/main")
 
+    # =====================================================================
+    # tk7 — LocalDictBase definition + resolve (no creation, no advance)
+    # =====================================================================
+
+    # 9. absent before init: tk7 never materializes the ref.
+    check("resolve_base raises when absent",
+          _raises(base.BaseAbsentError, base.resolve_base, repo))
+
+    # is_base_ref classification: only the base branch, not actor branches/tags.
+    check("is_base_ref(zdict/base)", base.is_base_ref(base.BASE_REF_NAME))
+    check("is_base_ref(qualified)", base.is_base_ref("refs/heads/zdict/base"))
+    check("is_base_ref rejects actor branch", not base.is_base_ref("zdict/human/alice"))
+    check("is_base_ref rejects a literal 'base' tag", not base.is_base_ref("base"))
+    check("is_base_ref rejects None", not base.is_base_ref(None))
+
+    # materialize zdict/base as tk8's sync_base *would* — not via tk7.
+    g(["branch", base.BASE_REF_NAME, "base"], cwd=repo)
+    br = base.resolve_base(repo_root=repo)
+    check("resolve_base name", br.name == "zdict/base", br.name)
+    check("resolve_base sha == base commit", br.sha == base_sha, br.sha)
+    check("BaseRef.to_dict", br.to_dict() == {"name": "zdict/base", "sha": base_sha},
+          str(br.to_dict()))
+
+    # 10. upstream default mapping (origin/HEAD -> branch short name).
+    # clone records origin/HEAD; our fixture used init+push, so set it as clone would.
+    g(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], cwd=repo)
+    up = base.upstream_default_ref(repo_root=repo)
+    check("upstream_default_ref == main", up == "main", str(up))
+    # unresolved origin/HEAD -> None (a fresh temp repo without the symbolic ref).
+    norepo = Path(tmp) / "nohead"
+    norepo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=norepo)
+    (norepo / "x").write_text("x\n")
+    g(["add", "x"], cwd=norepo)
+    g(["commit", "-q", "-m", "c"], cwd=norepo)
+    check("upstream_default_ref None when unresolved",
+          base.upstream_default_ref(repo_root=norepo) is None)
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -200,5 +248,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2 primitives selftest passed.")
+print("OK — zdict-worktree tk2/tk7 primitives selftest passed.")
 sys.exit(0)
