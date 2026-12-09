@@ -81,6 +81,8 @@ check("sync_base is implemented (tk8)", "sync_base" in tools.IMPLEMENTED_HANDLER
 check("propose_add is implemented (tk10)", "propose_add" in tools.IMPLEMENTED_HANDLERS)
 check("propose_revise is implemented (tk10)", "propose_revise" in tools.IMPLEMENTED_HANDLERS)
 check("lookup is implemented (tk14)", "lookup" in tools.IMPLEMENTED_HANDLERS)
+check("list_domain is implemented (tk15)", "list_domain" in tools.IMPLEMENTED_HANDLERS)
+check("scan is implemented (tk15)", "scan" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})

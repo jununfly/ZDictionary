@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14/tk15 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
@@ -748,6 +748,104 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk14-") as tmp:
         nb = json.loads(tools.dispatch("lookup", {"word": "Token"})["content"][0]["text"])
         check("lookup with no base -> no_base (refused)",
               nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
+# ===========================================================================
+# tk15 — list_domain / scan (coverage + cross-domain homograph; base state only)
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk15-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}, {"slug": "networking"}]}))
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")                     # pending
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:hum")  # aligned
+    _mk_sense(repo, "networking", "token", "Token", "令牌")                    # cross-domain homograph
+    solo = repo / "dictionary" / "ai-coding" / "solo"                          # single-facet -> single-lang
+    solo.mkdir(parents=True)
+    (solo / "sense.json").write_text(json.dumps(
+        {"schema_version": "1", "id": "ai-coding/solo", "domain": "ai-coding",
+         "equivalents": {"en": "Solo"}, "langs": ["en"],
+         "alignment": {"reviewed_by": None, "reviewed_on": None}}))
+    (solo / "en.md").write_text(
+        "---\nsense: ai-coding/solo\nlang: en\nword: Solo\nstatus: ready\n---\nSolo body\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+
+    ld = read.do_list_domain("ai-coding", repo_root=repo)
+    states = {s["unit"]: s["state"] for s in ld["senses"]}
+    check("list_domain lists every sense in the domain",
+          ld["ok"] is True and ld["count"] == 3 and set(states) ==
+          {"ai-coding/token", "ai-coding/gloss", "ai-coding/solo"}, str(ld["senses"]))
+    check("list_domain derives aligned / pending / single-lang",
+          states == {"ai-coding/token": "pending", "ai-coding/gloss": "aligned",
+                     "ai-coding/solo": "single-lang"}, str(states))
+    check("list_domain domain_known True for a real domain", ld["domain_known"] is True, str(ld))
+    check("list_domain lists the other domain too",
+          read.do_list_domain("networking", repo_root=repo)["count"] == 1)
+    ghost = read.do_list_domain("ghost-domain", repo_root=repo)
+    check("list_domain unknown -> empty senses + domain_known False",
+          ghost["senses"] == [] and ghost["count"] == 0 and ghost["domain_known"] is False, str(ghost))
+
+    sc = read.do_scan("token", repo_root=repo)
+    check("scan finds a word across ALL domains (homograph)",
+          sc["ok"] is True and [m["unit"] for m in sc["matches"]] ==
+          ["ai-coding/token", "networking/token"]
+          and sc["domains"] == ["ai-coding", "networking"], str(sc["matches"]))
+    check("scan carries base state per hit",
+          [m["state"] for m in sc["matches"]] == ["pending", "pending"], str(sc["matches"]))
+    check("scan is case-insensitive",
+          read.do_scan("TOKEN", repo_root=repo)["count"] == 2)
+    check("scan matches a zh equivalent",
+          [m["unit"] for m in read.do_scan("令牌", repo_root=repo)["matches"]] == ["networking/token"],
+          "zh-equivalent scan mismatched")
+    none = read.do_scan("zzz-nonexistent", repo_root=repo)
+    check("scan no hit -> empty matches (not an error)",
+          none["ok"] is True and none["matches"] == [] and none["count"] == 0, str(none))
+
+    # --- MCP seam (read tools need no actor binding) ---
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    os.environ.pop("ZDICT_ACTOR", None)
+    try:
+        sld = server.handle_message(
+            {"jsonrpc": "2.0", "id": 50, "method": "tools/call",
+             "params": {"name": "list_domain", "arguments": {"domain": "ai-coding"}}}, None)
+        pld = json.loads(sld["result"]["content"][0]["text"])
+        check("seam list_domain unbound -> isError False, 3 senses",
+              sld["result"].get("isError") is False and pld["ok"] is True and pld["count"] == 3, str(pld))
+        sscan = server.handle_message(
+            {"jsonrpc": "2.0", "id": 51, "method": "tools/call",
+             "params": {"name": "scan", "arguments": {"word": "token"}}}, None)
+        pscan = json.loads(sscan["result"]["content"][0]["text"])
+        check("seam scan unbound -> both domains",
+              sscan["result"].get("isError") is False
+              and pscan["domains"] == ["ai-coding", "networking"], str(pscan))
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb_ld = json.loads(tools.dispatch("list_domain", {"domain": "ai-coding"})["content"][0]["text"])
+        nb_sc = json.loads(tools.dispatch("scan", {"word": "token"})["content"][0]["text"])
+        check("list_domain with no base -> no_base",
+              nb_ld.get("ok") is False and nb_ld.get("code") == "no_base", str(nb_ld))
+        check("scan with no base -> no_base",
+              nb_sc.get("ok") is False and nb_sc.get("code") == "no_base", str(nb_sc))
     finally:
         if _saved_actor is None:
             os.environ.pop("ZDICT_ACTOR", None)

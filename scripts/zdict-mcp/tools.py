@@ -233,9 +233,35 @@ def _handle_lookup(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_list_domain(arguments):
+    """list_domain tool (tk15, US #4): all senses in a domain with base state.
+
+    A read tool — no actor binding required. Reads the ``LocalDictBase`` snapshot.
+    Missing base -> structured ``no_base``.
+    """
+    read = _lazy_read()
+    try:
+        res = read.do_list_domain(arguments.get("domain"))
+    except read.LookupError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
+def _handle_scan(arguments):
+    """scan tool (tk15, US #5): a word across all domains (homograph disambiguation)."""
+    read = _lazy_read()
+    try:
+        res = read.do_scan(arguments.get("word"))
+    except read.LookupError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
 IMPLEMENTED_HANDLERS = {
     "lookup": _handle_lookup,
+    "list_domain": _handle_list_domain,
+    "scan": _handle_scan,
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,

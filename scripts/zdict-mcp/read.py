@@ -254,3 +254,117 @@ def do_lookup(word, domain=None, facet=None, repo_root=None):
         "base_sha": bref.sha,
         "matches": matches,
     }
+
+
+# --- shared enumeration (reused by scan / list_domain / search_by_state) ------
+
+
+def iter_base_senses(root, base_sha, domain=None):
+    """Yield ``(sense_id, sense_doc)`` for every sense in the base snapshot.
+
+    ``sense_id`` is ``<domain>/<slug>`` (the ``id`` field, with a path fallback).
+    This is the one base-sense walker; ``resolve_unit`` matches a word against it,
+    ``list_domain`` lists a whole domain, ``search_by_state`` (tk16) filters by
+    derived state — all share this so none forks a second enumeration.
+    """
+    for sp in _sense_paths(root, base_sha, domain):
+        doc = _json_or_none(_show(root, base_sha, sp))
+        if doc is None:
+            continue
+        sid = doc.get("id") or sp[: -len("/sense.json")].split("/", 1)[-1]
+        yield sid, doc
+
+
+def _derive_state(sense_doc):
+    """Alignment state from a sense manifest — the same rule as the checker:
+    ``reviewed_by`` (human sign-off) + >=2 facets -> ``aligned``; <=1 facet ->
+    ``single-lang``; otherwise ``pending``. Reads only, never sets ``reviewed_by``.
+
+    Uses ``sense.langs`` (the checker guarantees it equals the facet files on disk),
+    so listing a whole domain costs one read per sense rather than a per-dir tree
+    walk. A missing/invalid manifest is ``absent``.
+    """
+    if not sense_doc:
+        return "absent"
+    langs = sense_doc.get("langs") or []
+    reviewed = bool((sense_doc.get("alignment") or {}).get("reviewed_by"))
+    if len(langs) <= 1:
+        return "single-lang"
+    return "aligned" if reviewed else "pending"
+
+
+def _base_domains(root, base_sha):
+    """The controlled domain slugs present in the base snapshot's ``domains.json``."""
+    doc = _json_or_none(_show(root, base_sha, "domains.json"))
+    return {d.get("slug") for d in ((doc or {}).get("domains") or []) if d.get("slug")}
+
+
+# --- list_domain (US #4) ------------------------------------------------------
+
+
+def do_list_domain(domain, repo_root=None):
+    """All senses in ``domain`` with their base state (no pending/flags — that is
+    tk16/tk17). A domain with no senses returns an empty list; whether the slug is
+    a *known* domain is reported as ``domain_known`` (checked against domains.json)
+    so a typo is distinguishable from a genuinely empty domain.
+    """
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
+    if not domain:
+        raise LookupError("list_domain needs a 'domain'")
+    try:
+        bref = base.resolve_base(root)
+    except base.BaseAbsentError as exc:
+        raise NoBase(f"LocalDictBase not set — run sync_base first ({exc})")
+
+    senses = []
+    for sid, doc in iter_base_senses(root, bref.sha, domain):
+        senses.append(
+            {"unit": sid, "equivalents": doc.get("equivalents") or {}, "state": _derive_state(doc)}
+        )
+    senses.sort(key=lambda s: s["unit"])
+    return {
+        "ok": True,
+        "domain": domain,
+        "base_sha": bref.sha,
+        "domain_known": domain in _base_domains(root, bref.sha),
+        "count": len(senses),
+        "senses": senses,
+    }
+
+
+# --- scan (US #5, cross-domain word → homograph disambiguation) --------------
+
+
+def do_scan(word, repo_root=None):
+    """Every sense whose accepted term is ``word``, across **all** domains
+    (case-insensitive, matching the same ``equivalents`` key as ``lookup``).
+    No hit returns an empty ``matches`` list — scan never errors on "not found".
+    """
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
+    if not word:
+        raise LookupError("scan needs a 'word'")
+    try:
+        bref = base.resolve_base(root)
+    except base.BaseAbsentError as exc:
+        raise NoBase(f"LocalDictBase not set — run sync_base first ({exc})")
+
+    matches = []
+    for sid, doc in iter_base_senses(root, bref.sha):
+        if _matches(doc, word, None):
+            matches.append(
+                {
+                    "unit": sid,
+                    "domain": sid.split("/", 1)[0],
+                    "equivalents": doc.get("equivalents") or {},
+                    "state": _derive_state(doc),
+                }
+            )
+    matches.sort(key=lambda s: s["unit"])
+    return {
+        "ok": True,
+        "word": word,
+        "base_sha": bref.sha,
+        "count": len(matches),
+        "domains": sorted({m["domain"] for m in matches}),
+        "matches": matches,
+    }
