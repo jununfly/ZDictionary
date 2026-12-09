@@ -31,6 +31,7 @@ sys.path.insert(0, str(PKG_DIR))
 
 import actor  # noqa: E402
 import base  # noqa: E402
+import flags  # noqa: E402
 import lock  # noqa: E402
 import server  # noqa: E402
 import sync  # noqa: E402
@@ -323,6 +324,169 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk2-") as tmp:
     else:
         os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk9 — divergent/stale recompute (pure git; folded into sync_base's report)
+# ===========================================================================
+# Fresh, isolated fixture: base has two units (token, afk); alice/claude both
+# rewrite token *differently* (divergent); bob rewrites afk, then upstream moves
+# afk (bob goes stale); carol only touches a non-dictionary file (ignored). All
+# temp — the real repo is never written.
+def _mk_unit(repo, domain, slug, en):
+    d = repo / "dictionary" / domain / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "sense.json").write_text(json.dumps({"id": f"{domain}/{slug}", "domain": domain}))
+    (d / "en.md").write_text(en)
+
+
+def _commit_on(repo, branch, from_ref, files):
+    """Create ``branch`` at ``from_ref``, write ``files`` (rel->text), commit,
+    detach HEAD so later branch work is independent."""
+    g(["checkout", "-q", "-b", branch, from_ref], cwd=repo)
+    for rel, txt in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(txt)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", f"{branch} change"], cwd=repo)
+    g(["checkout", "-q", "--detach"], cwd=repo)
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk9-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    _mk_unit(repo, "ai-coding", "token", "original\n")
+    _mk_unit(repo, "ai-coding", "afk", "original\n")
+    (repo / "a.md").write_text("base\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["tag", "base"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "base"], cwd=repo)
+
+    # two actors rewrite the SAME unit (token) with DIFFERENT content -> divergent
+    _commit_on(repo, "zdict/human/alice", "base",
+               {"dictionary/ai-coding/token/en.md": "alice version\n"})
+    _commit_on(repo, "zdict/agent/claude", "base",
+               {"dictionary/ai-coding/token/en.md": "claude version\n"})
+    # bob rewrites afk (a unit upstream will also move) -> stale candidate
+    _commit_on(repo, "zdict/human/bob", "base",
+               {"dictionary/ai-coding/afk/en.md": "bob version\n"})
+    # carol only touches a non-dictionary file -> never a unit, never flagged
+    _commit_on(repo, "zdict/human/carol", "base", {"a.md": "carol note\n"})
+
+    old_base = g(["rev-parse", "base"], cwd=repo).stdout.strip()
+
+    # --- pure-unit helpers (called directly, no git-side effects) ---
+    check("unit_of collapses to sense dir",
+          flags.unit_of("dictionary/ai-coding/token/en.md") == "dictionary/ai-coding/token")
+    check("unit_of drops non-dictionary path", flags.unit_of("schema/x.json") is None)
+    check("unit_of drops too-shallow dictionary path",
+          flags.unit_of("dictionary/ai-coding") is None)
+    check("changed_units ignores non-units",
+          flags.changed_units(repo, "base", "zdict/human/carol") == set())
+    check("changed_units maps facet to unit",
+          flags.changed_units(repo, "base", "zdict/human/alice")
+          == {"dictionary/ai-coding/token"})
+
+    # --- branch enumeration excludes base, keeps actors (not main) ---
+    abs_ = sorted(flags.list_actor_branches(repo))
+    check("list_actor_branches == 4 actors, no zdict/base, no main",
+          abs_ == ["zdict/agent/claude", "zdict/human/alice", "zdict/human/bob",
+                   "zdict/human/carol"], str(abs_))
+
+    # --- divergent: token on alice+claude (afk/carol absent) ---
+    div = flags.compute_divergent(repo, old_base)
+    div_units = {d["unit"]: d["branches"] for d in div}
+    check("divergent has exactly token", set(div_units) == {"dictionary/ai-coding/token"},
+          str(div))
+    check("divergent token branches == alice,claude",
+          div_units.get("dictionary/ai-coding/token")
+          == ["zdict/agent/claude", "zdict/human/alice"], str(div))
+
+    # --- identical rewrites are NOT divergent ---
+    dup = root / "dup"
+    g(["init", "-q", "-b", "main", str(dup)], cwd=root)
+    _mk_unit(dup, "d", "u", "orig\n")
+    (dup / "x.md").write_text("x\n")
+    g(["add", "-A"], cwd=dup)
+    g(["commit", "-q", "-m", "base"], cwd=dup)
+    g(["tag", "base"], cwd=dup)
+    _commit_on(dup, "zdict/human/a1", "base", {"dictionary/d/u/en.md": "same\n"})
+    _commit_on(dup, "zdict/human/a2", "base", {"dictionary/d/u/en.md": "same\n"})
+    check("identical unit content is not divergent",
+          flags.compute_divergent(dup, g(["rev-parse", "base"], cwd=dup).stdout.strip()) == [],
+          "same blob on 2 branches must not count as divergent")
+
+    # --- stale before sync_base: none, base has not moved ---
+    check("no stale while base is at fork point",
+          flags.compute_stale(repo, old_base) == [], str(flags.compute_stale(repo, old_base)))
+
+    # --- upstream advances origin/main by moving afk, then sync_base ff ---
+    g(["checkout", "-q", "main"], cwd=repo)
+    (repo / "dictionary" / "ai-coding" / "afk" / "en.md").write_text("upstream afk\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "upstream moves afk"], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    new_base = g(["rev-parse", "main"], cwd=repo).stdout.strip()
+    g(["checkout", "-q", "--detach"], cwd=repo)
+
+    # stale now: bob changed afk AND afk moved upstream (alice/claude/carol clean)
+    stale = flags.compute_stale(repo, new_base)
+    stale_by = {s["branch"]: s["units"] for s in stale}
+    check("stale is exactly bob/afk",
+          set(stale_by) == {"zdict/human/bob"}
+          and stale_by.get("zdict/human/bob") == ["dictionary/ai-coding/afk"],
+          str(stale))
+
+    # --- sync_base report carries both flags (spec acceptance #23) ---
+    rep = sync.do_sync_base(repo_root=repo, upstream="main")
+    check("sync_base still fast-forwards base",
+          rep["advanced"] is True and rep["to"] == new_base
+          and g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == new_base,
+          str(rep))
+    check("sync_base report carries divergent list",
+          isinstance(rep.get("divergent"), list)
+          and {d["unit"] for d in rep["divergent"]} == {"dictionary/ai-coding/token"},
+          str(rep.get("divergent")))
+    check("sync_base report carries stale list",
+          isinstance(rep.get("stale"), list)
+          and [s["branch"] for s in rep["stale"]] == ["zdict/human/bob"],
+          str(rep.get("stale")))
+
+    # --- MCP seam: tools/call sync_base returns flags in the JSON payload ---
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    bound = {"ok": True, "actor": "human:alice", "kind": "human", "id": "alice",
+             "branch": "zdict/human/alice",
+             "worktree": str(repo / ".git/zdict/worktrees/human-alice")}
+    # advance once more so the seam path exercises the advanced case
+    g(["checkout", "-q", "main"], cwd=repo)
+    (repo / "more.md").write_text("more\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "more upstream"], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    g(["checkout", "-q", "--detach"], cwd=repo)
+    call = server.handle_message(
+        {"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+         "params": {"name": "sync_base", "arguments": {}}}, bound)
+    payload = json.loads(call["result"]["content"][0]["text"])
+    check("seam sync_base payload has divergent+stale keys",
+          call["result"].get("isError") is False
+          and payload.get("ok") is True
+          and "divergent" in payload and "stale" in payload, str(payload))
+    check("seam sync_base divergent survives JSON round-trip",
+          {d["unit"] for d in payload["divergent"]} == {"dictionary/ai-coding/token"},
+          str(payload["divergent"]))
+    if _saved_repo is None:
+        os.environ.pop("ZDICT_REPO", None)
+    else:
+        os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -332,5 +496,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8 primitives + sync_base selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9 primitives + sync_base (divergent/stale) selftest passed.")
 sys.exit(0)
