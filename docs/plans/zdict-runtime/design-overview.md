@@ -1,0 +1,188 @@
+# ZDict 运行时迭代 — 收敛设计总览（草案）
+
+> doc-kind: plan (process, not durable)
+> status: draft — 本文件落在 `docs/plans/`,属**过程区**,组件未落地前不进持久树(见 docs/README.md 指针规则)。
+> 落地时,本总览的"决策"部分应固化为 **ADR 0003(Status: 由 Proposed → Accepted)**,其余按下方"文档/不变量改动清单"同步。
+
+## 0. 一句话定位
+
+把 ZDict 从「GitHub repo 形式的静态词库」扩展为「Human 与 Agent 共同维护、运行期服务各类工作任务的系统」:运行时以 **MCP 薄壳**贴着 git 工作,读是一等公民,写经**结构闸门**入本地**提案账本**,分歧用 **git 分支**承载,语义签核与 merge 仍**锁死 maintainer**。
+
+---
+
+## 1. 端到端形态图
+
+```
+        ┌─────────────────────  单设备 (one clone = .git shared)  ─────────────────────┐
+        │                                                                            │
+        │  sync_base (显式, flock 临界区)                                             │
+        │        │ git fetch/pull ──► LocalDictBase (tag/branch, 只读, 单调前进)       │
+        │        ▼                                                                    │
+        │  ┌──────────────┐   worktree    ┌───────────────────────────┐              │
+        │  │ actor A 分支 │◄─────────────►│ A 的 worktree (per-actor) │  commit=提案 │
+        │  │ actor B 分支 │   worktree    │ B 的 worktree             │  trailer 记账 │
+        │  │  ...          │◄────────────►│  ...                      │              │
+        │  └──────────────┘               └───────────────────────────┘              │
+        │        ▲                     LocalDictDiff ≡ 这些 actor 分支/commits          │
+        │        │ read: base + pending proposals(带 actor/state/⚠divergent/stale)     │
+        │        │ review_diff: 枚举本机各 actor 分支 vs base, 纯 git 计算联合分歧        │
+        │  每个 MCP server = 一个 stdio 子进程(每会话), ZDICT_ACTOR 静态注入身份           │
+        │  闸门: append(硬) + review + CI —— 只判结构, 绝不写 reviewed_by               │
+        └───────────────────────────────────────┬────────────────────────────────────┘
+                                                 │ 每条 actor 分支 = 一个 PR 单元
+                                                 ▼
+                                   GitHub PR  (正文含 |atomic unit|base|diff| 表)
+                                                 │ maintainer 人工 merge
+                                                 │ + 人填 sense.json.alignment.reviewed_by
+                                                 ▼
+                                          repo ZDict (新的 LocalDictBase)
+```
+
+---
+
+## 2. 决策台账（22 项,已锁）
+
+| # | 决策 | 取值 |
+|---|---|---|
+| Q1 | 运行时价值 | 读+写,**读一等公民** |
+| Q2 | 「格式检查+校对」= 一个**自动**功能,按 repo 固定约束执行,保输入从源头合法 | 自动 |
+| Q2 | 「review Diff」= 另一功能,呈现本地累计变更/分歧 | 显式检视 |
+| Q3 | 协作形态 | **Human & Agent 共维**(单设备多 Human 多 Agent),非单人自用 |
+| Q4 | 运行时边界 | 贴 repo 的**薄层**,不新增权威真相源;索引仅作可重建派生 |
+| Q5 | 闸门边界 | **只判结构**;`reviewed_by` 永远人填(守 ADR-0002) |
+| Q6 | base/diff 载体 | 全贴 **git**;base 只读;**diff 按 actor 分分支**(Q18 修订) |
+| Q7 | 分歧表示 | **冲突即标记** `divergent` |
+| Q8 | 读语义 | **base 优先 + 附带 pending 提案**(带 provenance/state) |
+| Q9 | 并发写 | **追加不覆盖**(提案=新 commit) |
+| Q10 | diff 行形状 | **每 (unit, 提案) 一行**,unit 可重复 |
+| Q11 | PR 发起权 | **Agent 可自主开 PR**;merge + `reviewed_by` 锁 maintainer |
+| Q12 | pull 撞 base 前进 | 落后提案标 **`stale`/needs-rebase**,只标记 |
+| Q13 | 闸门时机 | **append(硬)+ review + CI** 三处 |
+| Q14 | 「删」词表 | **tombstone(retract) + deprecate(走 avoid/usage) 双词表** |
+| Q15 | 查询粒度 | 按 word / domain / 跨域 + **状态筛选**;`review_diff` **Agent 可调** |
+| Q16 | 提案账本 | **git commit/branch 即账本**,零自造状态 |
+| Q17 | base 前进 | 仅**显式 `sync_base`** 触发,无隐式/自动 |
+| Q18b | 分支粒度 | **per-actor**:actor=分支名,一条分支=一个 PR 单元 |
+| Q18c | 并发原语 | **git worktree**(共享 .git,各 actor 各占工作目录);`sync_base` fetch 加 **flock** |
+| Q18d′/Q20 | 传输 | **stdio 每会话一进程薄壳**(否决常驻仲裁进程,那实为 Streamable HTTP) |
+| Q19 | 序列化 | 提案=commit 改内容树;元数据走 **commit trailer**;PR 正文=diff 渲染的 md 表 |
+| Q19(1) | actor 身份来源 | **spawn 时静态注入** `ZDICT_ACTOR`(每 actor 各一份启动配置) |
+| Q21 | stale 处置 | 默认**只标记**;开放**显式 `rebase_branch`** 工具(仅动自己分支,绝不隐式) |
+| Q22 | AI「建议对齐」 | **v1 不做** |
+
+### 否决项(显式记录,防回头)
+- 自定义 LocalDictDiff 数据结构 → 用 **git branch/worktree** 取代。
+- 中央会话态/常驻仲裁进程 → 否决(第二真相源 + 重引 daemon);在场/锁协调仅 `git ref + flock`。
+- last-write-wins 吞分歧 → 否决;divergent 必须显式暴露。
+- 自动 rebase / 自动 pull 前进 base → 否决;base 前进与 stale 重算都是显式可预期动作。
+
+---
+
+## 3. 新词汇 + 提议归属(per「一个事实一个 home」)
+
+> 现有仓库**无 `docs/glossary.md`**;术语分散在 ADR 0001/0002、`overview.md`、`i18n-lookup.md`、`AGENTS.md`。新词落地时按下表归家,不得另开重复定义页。
+
+| 新术语 | 定义 | 提议 home |
+|---|---|---|
+| **LocalDictBase** | 从 repo 同步下来的本地共识快照(git tag/branch),只读,仅 `sync_base` 前进 | 新 ADR 0003 |
+| **LocalDictDiff** | 本地累计提案账本,载体 = 各 actor 的 git 分支/commits(非独立结构) | 新 ADR 0003 |
+| **proposal / 提案** | actor 分支上的一次 commit,intent ∈ {add, revise, deprecate, retract} | 新 ADR 0003 |
+| **divergent** | 同一 atomic unit 在 ≥2 条 actor 分支上从同一 base 被不同改动触碰 | 新 ADR 0003 |
+| **stale / needs-rebase** | actor 分支 merge-base 落后新 base ∩ 该 unit 上游已变 | 新 ADR 0003 |
+| **retract (tombstone)** | 请求移除某 unit/facet 的提案;真删只发生在 maintainer merge 后 | 新 ADR 0003,关联 ADR 0001 |
+| **deprecate** | 不删,改 `avoid`/`usage` 标记术语过时/引导别用 | 新 ADR 0003,关联 ADR 0002 facet 规则 |
+| **actor** | 提案作者,`human:<id>` 或 `agent:<id>`,经 commit trailer 记录 | 新 ADR 0003 |
+
+**术语澄清(必须写进 ADR 0003,消除冲突):**
+- 仓库原定义:`校对`= semantic proofread pass,绑死**人工** `reviewed_by`(ADR 0002)。
+- 本设计 Q2 口语里的「校对」= **自动结构校验**,与仓库"校对"语义不同。→ 设计文档统一改称自动功能为 **「结构闸门」**,把"校对"一词**继续 exclusive 保留给人工语义签核**,避免污染 ADR-0002。
+
+---
+
+## 4. 不变量影响分析
+
+| 不变量 | 现状来源 | 本设计处置 |
+|---|---|---|
+| sense(word×domain)= 原子 | ADR 0001 | **保持**;divergent/PR 表均按 unit 计 |
+| zh/en 为 peer originals | ADR 0002 | **保持** |
+| `aligned` = 结构通过 **且** 人填 `reviewed_by` | ADR 0002 / overview:50-53 | **保持**;闸门绝不写 `reviewed_by`,试图写=非法 |
+| 单一结构闸门(checker) | overview / AGENTS:29-31 | **保持并复用**;MCP 调 `check-dictionary.py`,不另造校验 |
+| 「Content over code,无 server/DB/package runtime」 | overview.md:59-60 | **部分改写**:引入 stdio MCP 子进程 + git 操作。需新 ADR 精确重述边界 |
+| no server **DB** | overview.md | **DB 部分不变**:无数据库,git 是唯一 SoT;仅"no server"措辞需松 |
+
+### `overview.md` "no server/DB" 的精确改写(落地时,建议)
+> 现:"there is no server, database, or package runtime beyond Python stdlib."
+> 改:"there is **no database and no durable server/SoT beyond the git content tree**; the runtime is a **stateless stdio MCP shell** (Python stdlib + git) that adds **no second source of truth** — every proposal lives as a git commit, and `alignment.reviewed_by` remains human-only."
+> 关键:把「no server」从**绝对禁令**收窄为「**no authoritative server / no new SoT**」,既承认 stdio 子进程存在,又守住你 Q4/Q16 的核心。
+
+---
+
+## 5. 文档 / 不变量改动清单（草案,先别动代码）
+
+> 纪律:组件**未落地前不进持久树**。所以本清单分「现在可落」与「落地时才落」两批。
+
+### A. 现在就可落(Proposed,不谎称已实现)
+1. **新建 `docs/zj-adr/0003-runtime-local-dict.md`,Status: Proposed**
+   - 承载:第 2 节决策台账 + 第 3 节新词汇 + 第 4 节边界改写 + 术语澄清。
+   - 必须显式 cross-ref ADR 0001(unit 原子)、ADR 0002(reviewed_by 人工),声明"本 ADR 不改写 0001/0002,仅新增运行时载体"。
+2. **更新 `docs/README.md`(map)**
+   - Bound authorities 追加 ADR 0003 条目(`role: primary` + `authority-id: docs.adr.runtime-local-dict`)。
+   - `zj-adr` category 计数加 0003。
+   - 注意:ADR 状态为 Proposed 时,map 是否登记取决于你们的惯例——若沿用"decisions live in ADR once taken",Proposed 也应登记并标注状态。
+
+### B. 落地实现时才改(避免文档超前于代码)
+3. **`docs/architecture/overview.md`**
+   - Components 表:新增 `scripts/zdict-mcp/`(运行时薄壳,owning "the local proposal/read surface")。
+   - Deliberate boundaries:把 "no server, database, or package runtime" 按第 4 节收窄为 "no authoritative server / no new SoT";并指向 ADR 0003。
+   - Data flow 图:在现有 `write sense dir → checker → commit → CI` 前**加一段** `sync_base → LocalDictBase`;写路径旁注 `actor branch / trailer / ⚠divergent`。
+   - 仅当 MCP 真正建成再改,否则保持原样。
+4. **`AGENTS.md`**
+   - "How to work here":新增"运行时(本地经 MCP 提提案)与直接编辑 repo"两条路径的区别说明,并重申"闸门只判结构,绝不自填 `reviewed_by`"。
+   - Settled decisions 列表追加 ADR 0003(转 Accepted 后)。
+5. **`schema/sense.schema.json` / `check-dictionary.py`**
+   - 若 deprecate 走 `avoid`/`usage` 字段:确认现有 schema 是否已有这些字段(grep 命中 sense.json 里有 `avoid`),缺则扩 schema;**结构闸门新增一条**:提案 commit 试图携带 `reviewed_by` → 判非法(复用现有 "fabricated reviewed_by = error" 规则)。
+   - retract:现有 checker 对"文件被删"的处理需验证(tombstone 在 base 侧才真删)。
+6. **CI / hooks**
+   - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。
+
+### C. 明确**不改**的东西(防误动)
+- ADR 0001 / 0002 正文:不改写,仅由 ADR 0003 引用。
+- `dictionary/**` 内容树形状(sense dir + facet md + sense.json):不改;提案 commit 复用同一形状。
+- "校对/语义签核 = 人工"这条:不动。
+
+---
+
+## 6. MCP 工具面(草案,签名待评审)
+
+| 工具 | 类别 | 入参 | 出参 | 备注 |
+|---|---|---|---|---|
+| `lookup` | 读 | `word`, `domain?`, `facet?` | sense + base 内容 + 该 unit 上 pending proposals(各 actor/intent/state/⚠标记) | Q8b 读语义 |
+| `list_domain` / `scan` | 读 | `domain` / 跨域 | senses 列表(含 state) | Q15 粒度 |
+| `search_by_state` | 读 | `state ∈ {pending, divergent, stale}` | 命中的 unit 集合 | 让 Agent 主动发现未决分歧 |
+| `review_diff` | 读 | `actor?`(默认全部本机分支) | 本机各 actor 分支 vs base 的逐 unit 联合变更 + ⚠divergent/stale | **Agent 可调** |
+| `propose_add` | 写 | `sense.json` + facets | 新 commit on actor 分支 + 闸门结果 | 源头硬闸门 |
+| `propose_revise` | 写 | unit id + facet 变更 | 同上 | |
+| `propose_deprecate` | 写 | unit id + `avoid`/`usage` 理由 | 同上 | 软废,不删 |
+| `propose_retract` | 写 | unit id/facet + 理由 | 分支上删该文件(真删待 merge) | tombstone |
+| `sync_base` | 写(refs) | — | 推进 LocalDictBase tag;重算 divergent/stale | **flock 临界区** |
+| `rebase_branch` | 写(可选) | — | 仅 rebase 调用者自己分支到新 base + 重跑闸门 | **绝不隐式**;Q21b |
+| `open_pr` | 写(外部) | actor 分支 | 推分支 + 建 PR + 渲染 `|unit|base|diff|` 表 | Q11 Agent 自主;**不 merge** |
+
+---
+
+## 7. 待定 / v2(本轮刻意不做)
+
+- **AI「建议对齐」提示**(Q22=a 暂缓):真要加走 `Zdict-AI-Note` trailer,须配新 ADR 明确"非签核"。
+- **跨分支聚合渲染**:PR 里直接展示"别人也提了不同版本"(目前 maintainer 靠并看多 PR / 本地 review_diff)。
+- **自动 rebase 干净分支**(Q21 仅给显式按钮)。
+- **派生索引/缓存**(Q4:仅当读延迟成瓶颈,且必须可重建、永不权威)。
+- **多设备**同步策略(当前只规单设备;跨设备共识仍走 repo merge)。
+- **限流/身份鉴权**:团队多调用方场景(Q3)下,Agent 自主开 PR 的滥用防护——v1 单人自用时先不设计。
+
+---
+
+## 8. 下一步(待你点头)
+
+1. 你确认本总览与改动清单措辞,尤其是**第 4 节 no-server 的收窄表述**与**第 3 节"校对"术语归一(自动侧改称"结构闸门")**。
+2. 点头后,我可先把 **ADR 0003(Proposed)草稿** + `docs/README.md` map 登记写出来(A 批),这是唯一"现在可落"的持久改动。
+3. B 批(overview/AGENTS/schema/CI)留到实现启动时再动,避免文档超前代码。
