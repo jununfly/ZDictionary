@@ -80,6 +80,7 @@ else:
 check("sync_base is implemented (tk8)", "sync_base" in tools.IMPLEMENTED_HANDLERS)
 check("propose_add is implemented (tk10)", "propose_add" in tools.IMPLEMENTED_HANDLERS)
 check("propose_revise is implemented (tk10)", "propose_revise" in tools.IMPLEMENTED_HANDLERS)
+check("lookup is implemented (tk14)", "lookup" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})
@@ -242,9 +243,14 @@ if _saved_repo is None:
     os.environ.pop("ZDICT_REPO", None)
 else:
     os.environ["ZDICT_REPO"] = _saved_repo
+# unbound + a read tool must NOT be rejected for a missing actor (read is
+# first-class, Q1). Uses review_diff — still a stub — so no git runs; the real
+# lookup handler is exercised over ZDICT_REPO=temp in selftest-zdict-worktree.py.
 rc = server.handle_message({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
-                            "params": {"name": "lookup", "arguments": {"word": "x"}}}, unbound)
-check("unbound + read -> not blocked", tools.NOT_IMPLEMENTED_CODE in rc["result"]["content"][0]["text"], str(rc))
+                            "params": {"name": "review_diff", "arguments": {}}}, unbound)
+check("unbound + read -> not actor-blocked (reaches the handler)",
+      tools.NOT_IMPLEMENTED_CODE in rc["result"]["content"][0]["text"]
+      and server.ACTOR_NOT_BOUND_CODE not in rc["result"]["content"][0]["text"], str(rc))
 
 # 17. resolve_startup_binding reads the env (static injection point).
 _saved = os.environ.get("ZDICT_ACTOR")

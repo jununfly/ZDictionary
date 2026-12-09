@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
-outcome level, *and* the MCP seams tk8/tk10 wired — ``sync_base`` and
-``propose_add``/``propose_revise`` — driven against ``ZDICT_REPO``=temp (+
-``ZDICT_ACTOR``) so the real git behavior is exercised without touching the
-caller's clone. (tk1/tk2 alone exposed no seam; that changed once tk8/tk10 landed
-handlers. ``lookup``/``open_pr`` etc. stay not_implemented until tk14/tk18.)
+outcome level, *and* the MCP seams tk8/tk10/tk14 wired — ``sync_base``,
+``propose_add``/``propose_revise``, and the read tool ``lookup`` — driven against
+``ZDICT_REPO``=temp (+ ``ZDICT_ACTOR``) so the real git behavior is exercised
+without touching the caller's clone. (tk1/tk2 alone exposed no seam; that changed
+once handlers landed. ``open_pr`` etc. stay not_implemented until tk18.)
 
 Everything runs against throwaway temp repos — **never the real clone**. The
 final guard asserts the real repo still has no ``.git/zdict`` side effects.
@@ -37,6 +37,7 @@ import base  # noqa: E402
 import flags  # noqa: E402
 import lock  # noqa: E402
 import propose  # noqa: E402
+import read  # noqa: E402
 import server  # noqa: E402
 import sync  # noqa: E402
 import tools  # noqa: E402
@@ -607,6 +608,156 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk10-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk14 — lookup (base content + pending proposals + flags; pending != aligned)
+# ===========================================================================
+def _mk_sense(repo, domain, slug, en, zh, reviewed_by=None):
+    d = repo / "dictionary" / domain / slug
+    d.mkdir(parents=True, exist_ok=True)
+    sense = {
+        "schema_version": "1", "id": f"{domain}/{slug}", "domain": domain,
+        "equivalents": {"en": en, "zh": zh}, "langs": ["en", "zh"],
+        "alignment": {"reviewed_by": reviewed_by, "reviewed_on": None},
+    }
+    (d / "sense.json").write_text(json.dumps(sense, ensure_ascii=False))
+    (d / "en.md").write_text(
+        f"---\nsense: {domain}/{slug}\nlang: en\nword: {en}\nstatus: ready\n---\n{en} body\n")
+    (d / "zh.md").write_text(
+        f"---\nsense: {domain}/{slug}\nlang: zh\nword: {zh}\nstatus: ready\n---\n{zh} 正文\n")
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk14-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    # token: consensus, not signed off -> base.state == pending
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")
+    # gloss: human-signed-off -> base.state == aligned
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:hum")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        # --- pure read helpers over the base snapshot (no git mutation) ---
+        os.environ.pop("ZDICT_ACTOR", None)  # reads need no actor (Q1)
+        hits = read.resolve_unit(repo, base_sha, "token")  # case-insensitive
+        check("resolve_unit word matches equivalents (case-insensitive)",
+              hits == ["ai-coding/token"], str(hits))
+        check("resolve_unit zh equivalent matches",
+              read.resolve_unit(repo, base_sha, "词元") == ["ai-coding/token"],
+              str(read.resolve_unit(repo, base_sha, "词元")))
+        check("resolve_unit domain narrowing excludes",
+              read.resolve_unit(repo, base_sha, "token", domain="other") == [],
+              "unexpected cross-domain hit")
+        check("resolve_unit facet narrows to a language",
+              read.resolve_unit(repo, base_sha, "词元", facet="en") == []
+              and read.resolve_unit(repo, base_sha, "词元", facet="zh") == ["ai-coding/token"],
+              "facet filter mismatched")
+        bb = read.read_base_unit(repo, base_sha, "ai-coding/token")
+        check("base.state pending when reviewed_by null", bb["state"] == "pending", str(bb["state"]))
+        check("base reads both facets", set(bb["facets"]) == {"en", "zh"}, str(set(bb["facets"])))
+        gb = read.read_base_unit(repo, base_sha, "ai-coding/gloss")
+        check("base.state aligned when reviewed_by set (human sign-off)",
+              gb["state"] == "aligned", str(gb["state"]))
+        check("no pending on an untouched unit",
+              read.pending_for_unit(repo, base_sha, "ai-coding/gloss") == [])
+
+        # --- two actors revise token *differently* -> pending on both + divergent ---
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        a1 = json.loads(tools.dispatch(
+            "propose_revise",
+            {"unit": "ai-coding/token",
+             "changes": {"en": "---\nsense: ai-coding/token\nlang: en\nword: Token\nstatus: draft\n---\nalice en\n"}}
+        )["content"][0]["text"])
+        check("tk14 fixture: alice revise ok", a1.get("ok") is True, str(a1))
+        a2 = json.loads(tools.dispatch(
+            "propose_revise",
+            {"unit": "ai-coding/token",
+             "changes": {"en": "---\nsense: ai-coding/token\nlang: en\nword: Token\nstatus: draft\n---\nalice en v2\n"}}
+        )["content"][0]["text"])
+        check("tk14 fixture: alice second revise appends", a2.get("ok") is True, str(a2))
+        os.environ["ZDICT_ACTOR"] = "agent:claude"
+        c1 = json.loads(tools.dispatch(
+            "propose_revise",
+            {"unit": "ai-coding/token",
+             "changes": {"zh": "---\nsense: ai-coding/token\nlang: zh\nword: 词元\nstatus: draft\n---\nclaude zh\n"}}
+        )["content"][0]["text"])
+        check("tk14 fixture: claude revise ok", c1.get("ok") is True, str(c1))
+
+        pend = read.pending_for_unit(repo, base_sha, "ai-coding/token")
+        by_branch = {p["branch"]: p for p in pend}
+        check("pending lists both actor branches",
+              set(by_branch) == {"zdict/human/alice", "zdict/agent/claude"}, str(set(by_branch)))
+        check("pending actor/intent/parent_base present",
+              by_branch["zdict/human/alice"]["actor"] == "human:alice"
+              and by_branch["zdict/human/alice"]["intent"] == "revise"
+              and by_branch["zdict/human/alice"]["parent_base"] == base_sha,
+              str(by_branch["zdict/human/alice"]))
+        check("pending count reflects append-only history (alice=2)",
+              by_branch["zdict/human/alice"]["count"] == 2
+              and by_branch["zdict/agent/claude"]["count"] == 1,
+              str({k: v["count"] for k, v in by_branch.items()}))
+        check("pending newest commit == branch head (alice)",
+              by_branch["zdict/human/alice"]["commit"] == g(
+                  ["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip(),
+              "headline should be the latest proposal")
+
+        # --- lookup end-to-end (function level) ---
+        lk = read.do_lookup("Token", repo_root=repo)
+        check("lookup returns exactly the token unit",
+              lk["ok"] is True and [m["unit"] for m in lk["matches"]] == ["ai-coding/token"],
+              str(lk.get("matches")))
+        tok = lk["matches"][0]
+        check("lookup base is consensus (pending), not the proposals",
+              tok["base"]["state"] == "pending", str(tok["base"]["state"]))
+        check("lookup pending != aligned invariant (US #3): a proposal never flips base to aligned",
+              len(tok["pending"]) == 2 and tok["base"]["state"] != "aligned",
+              str(tok["base"]["state"]))
+        check("lookup flags token divergent (alice vs claude)",
+              tok["flags"]["divergent"] is True
+              and set(tok["flags"]["divergent_branches"])
+              == {"zdict/human/alice", "zdict/agent/claude"},
+              str(tok["flags"]))
+        check("gloss (untouched) is not divergent/stale",
+              read.do_lookup("Gloss", repo_root=repo)["matches"][0]["flags"]["divergent"] is False)
+
+        # --- MCP seam: tools/call lookup, no actor binding required ---
+        seam = server.handle_message(
+            {"jsonrpc": "2.0", "id": 40, "method": "tools/call",
+             "params": {"name": "lookup", "arguments": {"word": "Token"}}}, None)
+        sp = json.loads(seam["result"]["content"][0]["text"])
+        check("seam lookup unbound -> isError False, one match, carries pending+flags",
+              seam["result"].get("isError") is False and sp["ok"] is True
+              and len(sp["matches"]) == 1 and sp["matches"][0]["pending"]
+              and sp["matches"][0]["flags"]["divergent"], str(sp))
+
+        # --- no base -> structured no_base (isError), never falls back to worktree ---
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("lookup", {"word": "Token"})["content"][0]["text"])
+        check("lookup with no base -> no_base (refused)",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -616,5 +767,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10 primitives + sync_base + propose ledger selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14 primitives + sync_base + propose ledger + lookup read selftest passed.")
 sys.exit(0)

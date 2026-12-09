@@ -158,6 +158,15 @@ def _lazy_propose():
     return propose
 
 
+def _lazy_read():
+    """Import ``read`` on demand (same circularity reason as ``_lazy_sync``)."""
+    try:
+        from . import read  # package mode
+    except ImportError:
+        import read  # type: ignore  # direct-script mode
+    return read
+
+
 def _handle_sync_base(arguments):
     """sync_base tool (tk8): fetch + fast-forward LocalDictBase under one flock.
 
@@ -203,8 +212,30 @@ def _handle_propose_revise(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_lookup(arguments):
+    """lookup tool (tk14): base content + pending proposals + flags for a word.
+
+    A *read* tool — no actor binding required (Q1 read-first-class). It reads the
+    ``LocalDictBase`` snapshot (never the working tree) and, per matching unit, the
+    pending proposals on actor branches plus divergent/stale flags. A pending
+    proposal is never reported as ``aligned``. Missing base -> structured
+    ``isError`` (``no_base``); it does not fall back to the checkout.
+    """
+    read = _lazy_read()
+    try:
+        res = read.do_lookup(
+            arguments.get("word"),
+            domain=arguments.get("domain"),
+            facet=arguments.get("facet"),
+        )
+    except read.LookupError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
 IMPLEMENTED_HANDLERS = {
+    "lookup": _handle_lookup,
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,
