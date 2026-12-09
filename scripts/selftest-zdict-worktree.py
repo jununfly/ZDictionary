@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""selftest-zdict-worktree.py — gate-of-the-gate for tk2 git primitives.
+
+Covers the *internal* primitives (worktree lifecycle, sync lock, fetch-under-
+lock) at the git-visible-outcome level, per the tk1 decision: no MCP-seam
+exposure yet (sync_base/propose handlers stay not_implemented until tk8/tk10).
+
+Everything runs against throwaway temp repos — **never the real clone**. The
+final guard asserts the real repo still has no ``.git/zdict`` side effects.
+
+Prior art: mirrors ``selftest-check-dictionary.py`` (build fixtures in temp
+dirs, assert the outcome, exit non-zero on any violation).
+
+Run: python3 scripts/selftest-zdict-worktree.py
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PKG_DIR = Path(__file__).resolve().parent / "zdict-mcp"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PKG_DIR))
+
+import actor  # noqa: E402
+import lock  # noqa: E402
+import sync  # noqa: E402
+import worktree  # noqa: E402
+
+try:
+    import fcntl  # noqa: E402
+    _HAS_FCNTL = True
+except ImportError:  # pragma: no cover — Windows
+    _HAS_FCNTL = False
+
+GIT_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+_failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ok  - {name}")
+    else:
+        print(f"  FAIL- {name}  {detail}")
+        _failures.append(name)
+
+
+def g(args, cwd, *, check_ok=True):
+    proc = subprocess.run(["git", *args], cwd=str(cwd), env=GIT_ENV,
+                          capture_output=True, text=True)
+    if check_ok and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc
+
+
+def make_fixture(root):
+    """origin.git (bare) + repo (clone tracking it, tagged ``base``) + a way to
+    add an upstream commit. Returns dict of paths."""
+    origin = Path(root) / "origin.git"
+    repo = Path(root) / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    (repo / "a.md").write_text("first\n")
+    g(["add", "a.md"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["tag", "base"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["push", "-q", "origin", "base"], cwd=repo)
+    return {"origin": origin, "repo": repo}
+
+
+def add_upstream_commit(root):
+    """Clone origin, commit, push → origin/main moves ahead of ``repo``. Returns
+    the new upstream sha."""
+    work2 = Path(root) / "work2"
+    g(["clone", "-q", "file://" + str(Path(root) / "origin.git"), str(work2)], cwd=root)
+    (work2 / "b.md").write_text("upstream\n")
+    g(["add", "b.md"], cwd=work2)
+    g(["commit", "-q", "-m", "upstream commit"], cwd=work2)
+    g(["push", "-q", "origin", "main"], cwd=work2)
+    sha = g(["rev-parse", "HEAD"], cwd=work2).stdout.strip()
+    shutil.rmtree(work2, ignore_errors=True)
+    return sha
+
+
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk2-") as tmp:
+    root = Path(tmp)
+    fx = make_fixture(root)
+    repo = fx["repo"]
+
+    # --- 1. ensure_worktree: attach from base_ref (a param, not resolved here) ---
+    binding = actor.resolve_binding("human:alice", repo_root=repo)
+    # worktree path is under the temp repo's .git — verify it's the derived one.
+    check("binding.worktree is under temp repo", str(binding.worktree).startswith(str(repo)),
+          binding.worktree)
+    check("not attached yet", not worktree.worktree_exists(binding, repo_root=repo))
+    check("branch absent yet", not worktree.branch_exists(binding.branch, repo_root=repo))
+
+    res = worktree.ensure_worktree(binding, "base", repo_root=repo)
+    check("ensure created=True", res["created"] is True, str(res))
+    check("ensure attached", worktree.worktree_exists(binding, repo_root=repo))
+    check("branch now exists", worktree.branch_exists(binding.branch, repo_root=repo))
+    check("worktree dir on disk", Path(binding.worktree).is_dir(), binding.worktree)
+
+    # branch starts at base tag's commit.
+    wt_head = g(["rev-parse", "HEAD"], cwd=Path(binding.worktree)).stdout.strip()
+    base_sha = g(["rev-parse", "base"], cwd=repo).stdout.strip()
+    check("branch starts at base_ref", wt_head == base_sha, f"{wt_head} != {base_sha}")
+
+    # --- 2. idempotent: a second ensure is a no-op ---
+    res2 = worktree.ensure_worktree(binding, "base", repo_root=repo)
+    check("ensure idempotent", res2["created"] is False and res2["reason"] == "already-attached",
+          str(res2))
+
+    # --- 3. list reflects the worktree + branch ---
+    listed = worktree.worktree_list(repo_root=repo)
+    check("worktree_list includes actor branch",
+          any(b == f"refs/heads/{binding.branch}" for _p, b in listed), str(listed))
+
+    # --- 4. remove is explicit; branch survives (remove != delete branch) ---
+    rm = worktree.remove_worktree(binding, repo_root=repo)
+    check("remove ok", rm["removed"] is True)
+    check("worktree gone", not worktree.worktree_exists(binding, repo_root=repo))
+    check("branch still exists after remove",
+          worktree.branch_exists(binding.branch, repo_root=repo))
+
+    # re-attach (branch already exists → add without -b), then prune.
+    res3 = worktree.ensure_worktree(binding, "base", repo_root=repo)
+    check("re-attach existing branch ok", res3["created"] is True, str(res3))
+    pr = worktree.prune_worktrees(repo_root=repo)
+    check("prune ok", pr["pruned"] is True)
+
+    # --- 5. agent id uses the same machinery, different kind ---
+    ab = actor.resolve_binding("agent:claude", repo_root=repo)
+    check("agent branch differs", ab.branch == "zdict/agent/claude" and ab.branch != binding.branch)
+    worktree.ensure_worktree(ab, "base", repo_root=repo)
+    check("agent worktree attached", worktree.worktree_exists(ab, repo_root=repo))
+    worktree.remove_worktree(ab, repo_root=repo)
+
+    # --- 6. sync lock: fcntl mutual exclusion (POSIX) ---
+    lp = lock.lock_path(repo)
+    check("lock path under .git", str(lp).startswith(str(repo / ".git")), str(lp))
+    if _HAS_FCNTL:
+        with lock.sync_lock(repo):
+            check("lock file created", lp.exists(), str(lp))
+            fd2 = os.open(str(lp), os.O_RDWR)
+            blocked = False
+            try:
+                try:
+                    fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    blocked = True
+                check("sync_lock mutually excludes", blocked, "second LOCK_EX unexpectedly succeeded")
+            finally:
+                os.close(fd2)
+        # after release, a fresh acquire must succeed.
+        with lock.sync_lock(repo):
+            check("re-acquire after release", True)
+
+    # --- 7. lockfile backend (force the Windows fallback on POSIX) ---
+    lfb = lock.lock_path(repo / "lf")
+    with lock.sync_lock(repo / "lf", backend="lockfile"):
+        check("lockfile backend holds", lfb.exists(), str(lfb))
+    check("lockfile backend releases", not lfb.exists(), str(lfb))
+
+    # --- 8. sync_fetch runs under the lock and actually advances origin/main ---
+    old_remote = g(["rev-parse", "origin/main"], cwd=repo).stdout.strip()
+    new_sha = add_upstream_commit(root)
+    proc = sync.sync_fetch(repo_root=repo, remote="origin")
+    check("sync_fetch rc 0", proc.returncode == 0, proc.stderr)
+    got_remote = g(["rev-parse", "origin/main"], cwd=repo).stdout.strip()
+    check("sync_fetch advanced origin/main", got_remote == new_sha,
+          f"{got_remote} != {new_sha}")
+    check("sync_fetch created lock file", lock.lock_path(repo).exists(), "no sync.lock")
+
+    # base tag / local main must be untouched by a bare fetch (tk2 never advances base)
+    check("local main unchanged by fetch",
+          g(["rev-parse", "main"], cwd=repo).stdout.strip() == old_remote,
+          "tk2 must not move base/main")
+
+# --- 9. guard: tk2 left no side effects in the real repo ---
+check("real repo has no .git/zdict side effect",
+      not (REPO_ROOT / ".git" / "zdict").exists(),
+      "tk2 primitives ran only against temp fixtures")
+
+print()
+if _failures:
+    print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
+    sys.exit(1)
+print("OK — zdict-worktree tk2 primitives selftest passed.")
+sys.exit(0)
