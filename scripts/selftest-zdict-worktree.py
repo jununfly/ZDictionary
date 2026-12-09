@@ -16,11 +16,13 @@ Run: python3 scripts/selftest-zdict-worktree.py
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 PKG_DIR = Path(__file__).resolve().parent / "zdict-mcp"
@@ -30,7 +32,9 @@ sys.path.insert(0, str(PKG_DIR))
 import actor  # noqa: E402
 import base  # noqa: E402
 import lock  # noqa: E402
+import server  # noqa: E402
 import sync  # noqa: E402
+import tools  # noqa: E402
 import worktree  # noqa: E402
 
 try:
@@ -39,11 +43,15 @@ try:
 except ImportError:  # pragma: no cover — Windows
     _HAS_FCNTL = False
 
+_CFG_DIR = Path(tempfile.mkdtemp(prefix="zdict-cfg-"))
+_CFG = _CFG_DIR / "gitconfig"
+_CFG.write_text("")  # a real, writable file — git may lock/write global config
+
 GIT_ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_CONFIG_GLOBAL": str(_CFG), "GIT_CONFIG_SYSTEM": str(_CFG),
 }
 
 _failures = []
@@ -65,9 +73,9 @@ def _raises(exc, fn, *a, **k):
         return True
 
 
-def g(args, cwd, *, check_ok=True):
+def g(args, cwd, *, check_ok=True, stdin=None):
     proc = subprocess.run(["git", *args], cwd=str(cwd), env=GIT_ENV,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, input=stdin)
     if check_ok and proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc
@@ -92,13 +100,15 @@ def make_fixture(root):
 
 
 def add_upstream_commit(root):
-    """Clone origin, commit, push → origin/main moves ahead of ``repo``. Returns
-    the new upstream sha."""
+    """Clone origin, commit a unique file, push → origin/main moves ahead of
+    ``repo``. Returns the new upstream sha. (Unique filename so repeated calls
+    always produce a real commit rather than 'nothing to commit'.)"""
     work2 = Path(root) / "work2"
     g(["clone", "-q", "file://" + str(Path(root) / "origin.git"), str(work2)], cwd=root)
-    (work2 / "b.md").write_text("upstream\n")
-    g(["add", "b.md"], cwd=work2)
-    g(["commit", "-q", "-m", "upstream commit"], cwd=work2)
+    fname = f"upstream-{uuid.uuid4().hex[:8]}.md"
+    (work2 / fname).write_text(f"{fname}\n")
+    g(["add", fname], cwd=work2)
+    g(["commit", "-q", "-m", f"upstream {fname}"], cwd=work2)
     g(["push", "-q", "origin", "main"], cwd=work2)
     sha = g(["rev-parse", "HEAD"], cwd=work2).stdout.strip()
     shutil.rmtree(work2, ignore_errors=True)
@@ -239,6 +249,80 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk2-") as tmp:
     check("upstream_default_ref None when unresolved",
           base.upstream_default_ref(repo_root=norepo) is None)
 
+    # =====================================================================
+    # tk8 — sync_base advance (unit do_sync_base + MCP seam via ZDICT_REPO)
+    # =====================================================================
+
+    # 11. unit: fast-forward (base @ base_sha is ancestor of origin/main @ new_sha).
+    rep = sync.do_sync_base(repo_root=repo)
+    check("sync_base fast-forward",
+          rep["advanced"] is True and rep["created"] is False
+          and rep["from"] == base_sha and rep["to"] == new_sha and rep["upstream"] == "main",
+          str(rep))
+    check("zdict/base moved to new_sha",
+          g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == new_sha)
+
+    rep_again = sync.do_sync_base(repo_root=repo)
+    check("sync_base already up to date",
+          rep_again["already_up_to_date"] is True and rep_again["advanced"] is False,
+          str(rep_again))
+
+    # init path: remove the ref, sync_base re-creates it.
+    g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+    rep_init = sync.do_sync_base(repo_root=repo)
+    check("sync_base inits when absent",
+          rep_init["created"] is True and rep_init["from"] is None
+          and rep_init["to"] == new_sha, str(rep_init))
+
+    # divergence: base at an orphan commit is NOT an ancestor of upstream → refuse, no force.
+    empty_tree = g(["mktree"], cwd=repo, stdin="").stdout.strip()
+    orphan = g(["commit-tree", empty_tree, "-m", "orphan"], cwd=repo, stdin="").stdout.strip()
+    g(["update-ref", base.BASE_BRANCH_FULL, orphan], cwd=repo)
+    try:
+        sync.do_sync_base(repo_root=repo)
+        check("sync_base refuses non-ff", False, "no exception raised")
+    except sync.BaseDiverged:
+        check("sync_base refuses non-ff", True)
+    check("base unchanged after refusal",
+          g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == orphan,
+          "must never force/rewind base")
+
+    # restore base == new_sha (ancestor) for the seam advance.
+    g(["update-ref", base.BASE_BRANCH_FULL, new_sha], cwd=repo)
+
+    # 12. MCP seam: tools/call sync_base against ZDICT_REPO=repo with a bound actor.
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    bound = {"ok": True, "actor": "human:alice", "kind": "human", "id": "alice",
+             "branch": "zdict/human/alice",
+             "worktree": str(repo / ".git/zdict/worktrees/human-alice")}
+    new_sha2 = add_upstream_commit(root)
+    call = server.handle_message(
+        {"jsonrpc": "2.0", "id": 20, "method": "tools/call",
+         "params": {"name": "sync_base", "arguments": {}}}, bound)
+    body = call["result"]
+    payload = json.loads(body["content"][0]["text"])
+    check("seam sync_base isError False", body.get("isError") is False, str(body))
+    check("seam sync_base advanced", payload.get("ok") is True and payload.get("advanced") is True
+          and payload.get("to") == new_sha2, str(payload))
+    check("seam base ref now new_sha2",
+          g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == new_sha2)
+
+    # unbound write (sync_base is a write tool) -> actor_not_bound (server gate).
+    call_nb = server.handle_message(
+        {"jsonrpc": "2.0", "id": 21, "method": "tools/call",
+         "params": {"name": "sync_base", "arguments": {}}},
+        {"ok": False, "error": "ZDICT_ACTOR is not set"})
+    check("seam unbound sync_base -> actor_not_bound",
+          call_nb["result"].get("isError") is True
+          and server.ACTOR_NOT_BOUND_CODE in call_nb["result"]["content"][0]["text"],
+          str(call_nb))
+
+    if _saved_repo is None:
+        os.environ.pop("ZDICT_REPO", None)
+    else:
+        os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -248,5 +332,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7 primitives selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8 primitives + sync_base selftest passed.")
 sys.exit(0)

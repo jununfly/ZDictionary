@@ -1,25 +1,34 @@
-"""sync_base's fetch critical-section primitive (tk2).
+"""sync_base machinery (tk2 fetch primitive + tk8 base advance).
 
-design-overview Q18c / spec L125: "the only shared critical section is
-``sync_base``'s fetch, guarded by an advisory flock". This is that guard's
-*mechanism*: ``sync_fetch`` runs ``git fetch`` while holding ``lock.sync_lock``.
+Two layers live here:
 
-It is deliberately **not** the ``sync_base`` tool — advancing the
-``LocalDictBase`` tag and recomputing ``divergent``/``stale`` (spec L141) is
-tk8, which will call ``sync_fetch`` for the serialized fetch and then do the
-ref move. tk2 only guarantees: fetches from the shared object store are
-mutually excluded, and no base advance happens here.
+- ``sync_fetch`` (tk2): the generic "fetch under the advisory flock" primitive.
+- ``do_sync_base`` (tk8): ``sync_base``'s behavior — fetch, then *monotonically*
+  advance ``zdict/base`` (init if absent, no-op if equal, refuse if the base is
+  not an ancestor of upstream — LocalDictBase never force-rewinds; ADR 0003
+  "read-only, advancing only via sync_base").
+
+Correctness note: the **whole fetch + ref-move is one critical section**. The
+base branch is shared state, so ``update-ref`` must be inside the same lock as
+the fetch (two concurrent ``sync_base`` callers must not interleave). Because an
+advisory ``flock`` is per-open-file-description, re-entering ``sync_lock`` from
+a nested ``sync_fetch`` would self-deadlock — so ``do_sync_base`` takes one
+lock and runs a bare ``git fetch`` inside it, rather than calling ``sync_fetch``.
+
+Computing ``divergent``/``stale`` after the advance is **tk9**, not here.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 try:  # package import
-    from .tools import run_git, REPO_ROOT
+    from .tools import run_git, runtime_repo_root
     from .lock import sync_lock
+    from . import base
 except ImportError:  # direct script run
-    from tools import run_git, REPO_ROOT  # type: ignore
+    from tools import run_git, runtime_repo_root  # type: ignore
     from lock import sync_lock  # type: ignore
+    import base  # type: ignore
 
 
 def sync_fetch(repo_root=None, remote="origin", refspec=None, backend=None):
@@ -28,9 +37,92 @@ def sync_fetch(repo_root=None, remote="origin", refspec=None, backend=None):
     Returns the ``git fetch`` ``CompletedProcess``. ``backend`` is threaded to
     ``sync_lock`` so tests can force the lockfile fallback on a POSIX box.
     """
-    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
     with sync_lock(root, backend=backend):
         args = ["fetch", remote]
         if refspec is not None:
             args += [refspec] if isinstance(refspec, str) else list(refspec)
         return run_git(args, cwd=root)
+
+
+# --- tk8: sync_base advance -------------------------------------------------
+
+
+class SyncBaseError(Exception):
+    """sync_base could not complete. ``code`` is surfaced in the tool result."""
+
+    code = "sync_base_error"
+
+
+class FetchError(SyncBaseError):
+    code = "fetch_failed"
+
+
+class UnresolvedUpstream(SyncBaseError):
+    code = "unresolved_upstream"
+
+
+class BaseDiverged(SyncBaseError):
+    code = "base_diverged"
+
+
+def do_sync_base(repo_root=None, remote="origin", upstream=None):
+    """Advance ``zdict/base`` to upstream consensus under one flock; return a report.
+
+    Semantics (ADR 0003 Q17 — monotonic, explicit, never implicit/force):
+      - base absent            -> init at upstream (``created=True``)
+      - base == upstream       -> no-op (``already_up_to_date=True``)
+      - base is ancestor       -> fast-forward (``advanced=True``)
+      - base NOT an ancestor   -> ``BaseDiverged`` (refuses to force/rewind)
+
+    ``upstream=None`` resolves the mirrored branch via ``base.upstream_default_ref``
+    (origin/HEAD). Raises ``SyncBaseError`` subclasses on failure.
+    """
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
+    with sync_lock(root):  # one lock around BOTH fetch and the ref move
+        fetched = run_git(["fetch", "--prune", remote], cwd=root)
+        if fetched.returncode != 0:
+            raise FetchError(
+                f"git fetch {remote} failed: {(fetched.stderr or fetched.stdout).strip()}"
+            )
+
+        up = upstream or base.upstream_default_ref(root)
+        if not up:
+            raise UnresolvedUpstream(
+                "cannot resolve origin default branch (refs/remotes/origin/HEAD unset); "
+                "pass an explicit upstream or run `git remote set-head origin -a`"
+            )
+        cand_ref = f"refs/remotes/{remote}/{up}"
+        cand = run_git(["rev-parse", "--verify", "--quiet", cand_ref], cwd=root)
+        if cand.returncode != 0 or not cand.stdout.strip():
+            raise UnresolvedUpstream(f"upstream ref {cand_ref!r} not found after fetch")
+        new_sha = cand.stdout.strip()
+
+        cur = run_git(["rev-parse", "--verify", "--quiet", base.BASE_BRANCH_FULL], cwd=root)
+        old_sha = cur.stdout.strip() if (cur.returncode == 0 and cur.stdout.strip()) else None
+
+        report = {"upstream": up, "to": new_sha}
+        if old_sha is None:
+            _move_base(root, new_sha)
+            return {**report, "created": True, "advanced": True,
+                    "from": None, "already_up_to_date": False}
+        if old_sha == new_sha:
+            return {**report, "created": False, "advanced": False,
+                    "from": old_sha, "already_up_to_date": True}
+        ancestor = run_git(["merge-base", "--is-ancestor", old_sha, new_sha], cwd=root)
+        if ancestor.returncode != 0:
+            raise BaseDiverged(
+                f"base {old_sha[:8]} is not an ancestor of {new_sha[:8]}; LocalDictBase "
+                "advances only by fast-forward — refusing to force"
+            )
+        _move_base(root, new_sha)
+        return {**report, "created": False, "advanced": True,
+                "from": old_sha, "already_up_to_date": False}
+
+
+def _move_base(root, new_sha):
+    proc = run_git(["update-ref", base.BASE_BRANCH_FULL, new_sha], cwd=root)
+    if proc.returncode != 0:
+        raise SyncBaseError(
+            f"update-ref {base.BASE_BRANCH_FULL} failed: {(proc.stderr or proc.stdout).strip()}"
+        )

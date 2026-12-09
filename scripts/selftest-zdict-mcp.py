@@ -64,8 +64,12 @@ for t in tl["result"]["tools"]:
 else:
     check("every listed tool has name+inputSchema", True)
 
-# 4. every registered tool returns the not_implemented contract (never success).
-for name in tools.TOOL_NAMES:
+# 4. every not-yet-implemented tool returns the not_implemented contract (never a
+#    silent success). Implemented handlers (sync_base, tk8) are EXCLUDED here so this
+#    protocol test never drives a real git operation against the caller's clone —
+#    sync_base's seam coverage lives in selftest-zdict-worktree.py (ZDICT_REPO=temp).
+check("sync_base is implemented (tk8)", "sync_base" in tools.IMPLEMENTED_HANDLERS)
+for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})
     body = res["result"]

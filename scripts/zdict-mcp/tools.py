@@ -19,6 +19,8 @@ placeholders, not a frozen contract.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +33,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CHECKER_PATH = REPO_ROOT / "scripts" / "check-dictionary.py"
 
 CHECKER_MODULE_NAME = "zdict_check_dictionary"  # import-statement-unsafe name (hyphen)
+
+
+def runtime_repo_root():
+    """The git repo this session operates on (single point; ADR 0003 "one clone").
+
+    ``ZDICT_REPO`` overrides the clone that ships this package — so the repo-
+    scoped write tools (``sync_base`` now, ``propose_*``/``open_pr`` later) can
+    be driven against a throwaway fixture in tests while a real session leaves
+    it unset and acts on its own clone. ``run_git``'s default cwd is this.
+    """
+    env = os.environ.get("ZDICT_REPO")
+    return Path(env) if env else REPO_ROOT
 
 
 def load_checker():
@@ -59,14 +73,16 @@ def check_gate(root):
 
 
 def run_git(args, cwd=None):
-    """Shell out to ``git`` (stateless helper for later tickets).
+    """Shell out to ``git`` (stateless helper; the only place git is invoked).
 
-    tk0 registers the seam but does not invoke it; ``sync_base`` (task 2) and
-    the proposal/PR tools (tasks 3-6) are its first callers.
+    Defaults to ``runtime_repo_root()`` (so ``ZDICT_REPO`` redirects it in
+    tests). ``sync_base`` (tk8) is the first caller; ``propose_*``/``open_pr``
+    (tasks 3-6) follow.
     """
+    root = Path(cwd) if cwd is not None else runtime_repo_root()
     return subprocess.run(
         ["git", *args],
-        cwd=str(Path(cwd) if cwd else REPO_ROOT),
+        cwd=str(root),
         capture_output=True,
         text=True,
     )
@@ -102,6 +118,48 @@ def _not_implemented(name):
 
 def _stub(name):
     return lambda arguments: _not_implemented(name)
+
+
+def _json_result(payload, is_error=False):
+    """An MCP tool *result* carrying a JSON payload in a single text block."""
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "isError": is_error,
+    }
+
+
+def _lazy_sync():
+    """Import ``sync`` on demand.
+
+    Deferred: ``sync`` imports ``tools`` (run_git / base helpers), so a
+    top-level ``tools -> sync`` import would be circular. Resolved at call
+    time, after ``tools`` is fully loaded. Dual-mode like the other modules.
+    """
+    try:
+        from . import sync  # package mode (python3 -m zdict-mcp.server)
+    except ImportError:
+        import sync  # type: ignore  # direct-script mode (package dir on sys.path)
+    return sync
+
+
+def _handle_sync_base(arguments):
+    """sync_base tool (tk8): fetch + fast-forward LocalDictBase under one flock.
+
+    Actor binding is enforced upstream (server write gate), so a valid actor is
+    already established when this runs. Returns a JSON report on success; on a
+    domain failure (fetch / unresolved upstream / non-fast-forward) returns a
+    structured ``isError`` report — never raises into the transport.
+    """
+    sync = _lazy_sync()
+    try:
+        report = sync.do_sync_base()
+    except sync.SyncBaseError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result({"ok": True, **report}, is_error=False)
+
+
+# Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
+IMPLEMENTED_HANDLERS = {"sync_base": _handle_sync_base}
 
 
 # --- tool surface (§6). name / description / inputSchema. -------------------
@@ -178,7 +236,10 @@ TOOL_SPECS = [
 ]
 
 # name -> (description, inputSchema, handler)
-TOOLS = {name: (desc, schema, _stub(name)) for name, _cat, desc, schema in TOOL_SPECS}
+TOOLS = {
+    name: (desc, schema, IMPLEMENTED_HANDLERS.get(name) or _stub(name))
+    for name, _cat, desc, schema in TOOL_SPECS
+}
 
 # Stable identifier list (tests assert against this, not a hand-count).
 TOOL_NAMES = [name for name, _c, _d, _s in TOOL_SPECS]
