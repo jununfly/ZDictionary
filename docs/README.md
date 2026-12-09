@@ -22,6 +22,10 @@ before.
 - [ADR 0002 — Peer originals with structural alignment](zj-adr/0002-peer-originals-with-structural-alignment.md)
   role: primary
   authority-id: docs.adr.alignment-model
+- [ADR 0003 — Runtime local dictionary layer over git](zj-adr/0003-runtime-local-dictionary-layer.md)
+  role: primary
+  authority-id: docs.adr.runtime-local-dict
+  status: Proposed (decision of record ahead of the runtime build)
 
 Operational agreements (supporting, no authority binding — registered so they
 are not unmapped):
@@ -43,7 +47,8 @@ Architecture (supporting — what the system is, not why):
 Long-lived (durable):
 
 - `zj-adr` — one long-lived decision, its verdict and reasons. In use
-  (0001 sense-atomic-unit, 0002 alignment-model). This is where every "why we
+  (0001 sense-atomic-unit, 0002 alignment-model, 0003 runtime-local-dict
+  [Proposed]). This is where every "why we
   chose X" fact lives.
 - `references` — lookup surface for current facts. In use (the i18n read/lookup
   rule). Schema/checker facts are owned by the code in `schema/` and `scripts/`,
