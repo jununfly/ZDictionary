@@ -26,6 +26,7 @@ from pathlib import Path
 # --- reuse seams (stdlib only; ADR 0003 L46-47, spec L128-130) ---------------
 
 # This package lives at <repo>/scripts/zdict-mcp/, so repo root is two up.
+# actor.py imports this single definition (no second REPO_ROOT to drift).
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CHECKER_PATH = REPO_ROOT / "scripts" / "check-dictionary.py"
 
@@ -160,33 +161,44 @@ REBASE_BRANCH_SCHEMA = _schema({})
 OPEN_PR_SCHEMA = _schema({"actor": {"type": "string"}})
 
 TOOL_SPECS = [
-    # (name, description, inputSchema)
-    ("lookup", "Read a sense (word × domain): base content + pending proposals (actor/intent/⚠flags).", LOOKUP_SCHEMA),
-    ("list_domain", "List all senses in a domain with derived state.", LIST_DOMAIN_SCHEMA),
-    ("scan", "Scan a word across all domains (homograph disambiguation).", SCAN_SCHEMA),
-    ("search_by_state", "Filter units by state ∈ {pending, divergent, stale}.", SEARCH_BY_STATE_SCHEMA),
-    ("review_diff", "Union of local actor branches vs base, per unit, with ⚠divergent/stale.", REVIEW_DIFF_SCHEMA),
-    ("propose_add", "Propose a new sense; hard structural gate at append.", PROPOSE_ADD_SCHEMA),
-    ("propose_revise", "Propose editing a facet's content; gated commit on the actor branch.", PROPOSE_REVISE_SCHEMA),
-    ("propose_deprecate", "Propose marking a term obsolete via avoid/usage (no delete).", PROPOSE_DEPRECATE_SCHEMA),
-    ("propose_retract", "Propose a tombstone (branch deletes files; real removal at merge).", PROPOSE_RETRACT_SCHEMA),
-    ("sync_base", "Advance LocalDictBase via explicit fetch (flock), recompute divergent/stale.", SYNC_BASE_SCHEMA),
-    ("rebase_branch", "Rebase only the caller's branch onto the new base + re-run gate. Never implicit.", REBASE_BRANCH_SCHEMA),
-    ("open_pr", "Push the actor branch + render |unit|base|diff| PR table. Opens, never merges.", OPEN_PR_SCHEMA),
+    # (name, category, description, inputSchema)  — category mirrors §6 读/写,
+    # the single source for the server's write-path actor gate (design-overview §6).
+    ("lookup", "read", "Read a sense (word × domain): base content + pending proposals (actor/intent/⚠flags).", LOOKUP_SCHEMA),
+    ("list_domain", "read", "List all senses in a domain with derived state.", LIST_DOMAIN_SCHEMA),
+    ("scan", "read", "Scan a word across all domains (homograph disambiguation).", SCAN_SCHEMA),
+    ("search_by_state", "read", "Filter units by state ∈ {pending, divergent, stale}.", SEARCH_BY_STATE_SCHEMA),
+    ("review_diff", "read", "Union of local actor branches vs base, per unit, with ⚠divergent/stale.", REVIEW_DIFF_SCHEMA),
+    ("propose_add", "write", "Propose a new sense; hard structural gate at append.", PROPOSE_ADD_SCHEMA),
+    ("propose_revise", "write", "Propose editing a facet's content; gated commit on the actor branch.", PROPOSE_REVISE_SCHEMA),
+    ("propose_deprecate", "write", "Propose marking a term obsolete via avoid/usage (no delete).", PROPOSE_DEPRECATE_SCHEMA),
+    ("propose_retract", "write", "Propose a tombstone (branch deletes files; real removal at merge).", PROPOSE_RETRACT_SCHEMA),
+    ("sync_base", "write", "Advance LocalDictBase via explicit fetch (flock), recompute divergent/stale.", SYNC_BASE_SCHEMA),
+    ("rebase_branch", "write", "Rebase only the caller's branch onto the new base + re-run gate. Never implicit.", REBASE_BRANCH_SCHEMA),
+    ("open_pr", "write", "Push the actor branch + render |unit|base|diff| PR table. Opens, never merges.", OPEN_PR_SCHEMA),
 ]
 
 # name -> (description, inputSchema, handler)
-TOOLS = {name: (desc, schema, _stub(name)) for name, desc, schema in TOOL_SPECS}
+TOOLS = {name: (desc, schema, _stub(name)) for name, _cat, desc, schema in TOOL_SPECS}
 
 # Stable identifier list (tests assert against this, not a hand-count).
-TOOL_NAMES = [name for name, _d, _s in TOOL_SPECS]
+TOOL_NAMES = [name for name, _c, _d, _s in TOOL_SPECS]
+
+
+def read_tool_names():
+    """Read-only tools (never gated on an actor binding; Q1 read-first-class)."""
+    return [name for name, cat, _d, _s in TOOL_SPECS if cat == "read"]
+
+
+def write_tool_names():
+    """Write-path tools (require a valid ZDICT_ACTOR binding; server gates these)."""
+    return [name for name, cat, _d, _s in TOOL_SPECS if cat == "write"]
 
 
 def list_tools():
     """Return the ``tools/list`` payload array."""
     return [
         {"name": name, "description": desc, "inputSchema": schema}
-        for name, desc, schema in TOOL_SPECS
+        for name, _cat, desc, schema in TOOL_SPECS
     ]
 
 

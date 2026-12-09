@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""selftest-zdict-mcp.py — gate-of-the-gate for the tk0 MCP server shell.
+"""selftest-zdict-mcp.py — gate-of-the-gate for the ZDict runtime MCP shell.
 
 Mirrors the style of ``selftest-check-dictionary.py``: drive the seam, assert
 externally observable behavior, exit non-zero on any violation.
 
-tk0 seam = the MCP tool-dispatch surface. The spec pins testing to that single
-seam (docs/plans/zdict-runtime/spec.md §Testing); nothing here mocks git or the
-checker's rules — it proves the shell (transport + registration + the
-not_implemented contract) and that the reuse seams are wired and correct.
+The seam = the MCP tool-dispatch surface (docs/plans/zdict-runtime/spec.md
+§Testing); nothing here mocks git or the checker's rules. It proves:
+  * tk0 — transport + registration + the not_implemented contract + reuse seams.
+  * tk1 — ZDICT_ACTOR parsing, actor→(branch, worktree) binding derivation, and
+    the write-path gate (unbound write -> actor_not_bound; reads never blocked).
 
 Run: python3 scripts/selftest-zdict-mcp.py
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +25,7 @@ PKG_DIR = Path(__file__).resolve().parent / "zdict-mcp"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_DIR))
 
+import actor  # noqa: E402
 import server  # noqa: E402
 import tools  # noqa: E402
 
@@ -116,9 +119,96 @@ check("subprocess exit 0", proc.returncode == 0, proc.stderr)
 check("subprocess initialize + tools/list", len(sub) == 2 and sub[0]["result"]["serverInfo"]["name"] == server.SERVER_NAME,
       proc.stdout)
 
+
+# ===========================================================================
+# tk1 — ZDICT_ACTOR identity + actor→(branch, worktree) binding
+# ===========================================================================
+
+def _raises(fn, *a):
+    try:
+        fn(*a)
+        return False
+    except actor.ActorError:
+        return True
+
+
+# 12. valid parses.
+check("parse human:alice", actor.parse_actor("human:alice") == ("human", "alice"))
+check("parse agent:claude", actor.parse_actor("agent:claude") == ("agent", "claude"))
+
+# 13. illegal identity is always rejected, never defaulted.
+for bad in [None, "", "alice", "bot:alice", "human:alice:x", "human:", ":alice",
+            "human:bad/id", "human:.dot", "human:-dash", "human:a..b", "human:x.lock"]:
+    check(f"reject {bad!r}", _raises(actor.parse_actor, bad))
+
+# 14. read/write partition (single source, mirrors §6).
+reads, writes = tools.read_tool_names(), tools.write_tool_names()
+check("read/write disjoint", set(reads).isdisjoint(writes))
+check("read|write == all tools", set(reads) | set(writes) == set(tools.TOOL_NAMES))
+check("7 write tools", len(writes) == 7, str(writes))
+check("5 read tools", len(reads) == 5, str(reads))
+
+# 15. binding derivation is pure + git/path-safe.
+b = actor.resolve_binding("human:alice", repo_root="/tmp/zdict-fake")
+check("binding.actor", b.actor == "human:alice", b.actor)
+check("binding.branch", b.branch == "zdict/human/alice", b.branch)
+check("binding.worktree in .git", b.worktree.startswith("/tmp/zdict-fake/.git/zdict/worktrees/"), b.worktree)
+check("binding.worktree slug", b.worktree.endswith("human-alice"), b.worktree)
+check("resolve_binding raises on bad", _raises(actor.resolve_binding, "nope", "/tmp"))
+
+# 16. seam: initialize echo + write gate.
+bound = {"ok": True, "actor": "agent:claude", "kind": "agent", "id": "claude",
+         "branch": "zdict/agent/claude", "worktree": "/x/.git/zdict/worktrees/agent-claude"}
+unbound = {"ok": False, "error": "ZDICT_ACTOR is not set"}
+
+ini = server.handle_message({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}}, unbound)
+check("initialize echoes unbound binding", ini["result"].get("zdict", {}).get("binding", {}).get("ok") is False, str(ini))
+inib = server.handle_message({"jsonrpc": "2.0", "id": 11, "method": "initialize", "params": {}}, bound)
+check("initialize echoes bound branch", inib["result"]["zdict"]["binding"]["branch"] == "zdict/agent/claude", str(inib))
+
+wb = server.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                            "params": {"name": "propose_add", "arguments": {}}}, unbound)
+check("unbound + write -> actor_not_bound", wb["result"].get("isError") is True
+      and server.ACTOR_NOT_BOUND_CODE in wb["result"]["content"][0]["text"], str(wb))
+wc = server.handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                            "params": {"name": "propose_add", "arguments": {}}}, bound)
+check("bound + write -> not_implemented", wc["result"].get("isError") is True
+      and tools.NOT_IMPLEMENTED_CODE in wc["result"]["content"][0]["text"], str(wc))
+rc = server.handle_message({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                            "params": {"name": "lookup", "arguments": {"word": "x"}}}, unbound)
+check("unbound + read -> not blocked", tools.NOT_IMPLEMENTED_CODE in rc["result"]["content"][0]["text"], str(rc))
+
+# 17. resolve_startup_binding reads the env (static injection point).
+_saved = os.environ.get("ZDICT_ACTOR")
+os.environ.pop("ZDICT_ACTOR", None)
+check("startup unbound without env", server.resolve_startup_binding().get("ok") is False)
+os.environ["ZDICT_ACTOR"] = "agent:claude"
+sb = server.resolve_startup_binding()
+check("startup bound with env", sb.get("ok") is True and sb.get("branch") == "zdict/agent/claude", str(sb))
+if _saved is None:
+    os.environ.pop("ZDICT_ACTOR", None)
+else:
+    os.environ["ZDICT_ACTOR"] = _saved
+
+# 18. subprocess with ZDICT_ACTOR injected (per-actor startup config).
+bound_lines = "\n".join([
+    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "propose_add", "arguments": {}}}),
+]) + "\n"
+p2 = subprocess.run([sys.executable, str(PKG_DIR / "server.py")], input=bound_lines,
+                    capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "ZDICT_ACTOR": "agent:claude"})
+s2 = [json.loads(l) for l in p2.stdout.splitlines() if l.strip()]
+check("subprocess bound: exit 0", p2.returncode == 0, p2.stderr)
+check("subprocess bound: initialize branch", len(s2) >= 1
+      and s2[0]["result"].get("zdict", {}).get("binding", {}).get("branch") == "zdict/agent/claude", p2.stdout)
+check("subprocess bound: propose_add not_implemented", len(s2) >= 2
+      and tools.NOT_IMPLEMENTED_CODE in s2[1]["result"]["content"][0]["text"], p2.stdout)
+
 print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-mcp tk0 shell selftest passed.")
+print("OK — zdict-mcp tk0/tk1 shell selftest passed.")
 sys.exit(0)
