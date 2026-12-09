@@ -368,3 +368,60 @@ def do_scan(word, repo_root=None):
         "domains": sorted({m["domain"] for m in matches}),
         "matches": matches,
     }
+
+
+# --- search_by_state (tk16, US #6: find local disagreements) -----------------
+
+STATES = ("pending", "divergent", "stale")
+
+
+def _clean_unit(unit):
+    """``flags`` keys units by their ``dictionary/`` path; surface the clean sense id."""
+    return unit[len("dictionary/"):] if unit.startswith("dictionary/") else unit
+
+
+def do_search_by_state(state, repo_root=None):
+    """Units in a local-disagreement ``state``, each as ``{unit, branches}``.
+
+    All three states are **branch-derived, recomputed fresh from git** (never
+    stored, spec L172-174) and share one output shape:
+
+      - ``pending``   : units an actor branch changed over the base (its own proposals) — ``flags.pending_units``
+      - ``divergent`` : units touched differently on >=2 branches — ``flags.compute_divergent``
+      - ``stale``     : units whose branch lags a moved-upstream unit — ``flags.compute_stale`` (inverted unit->branches)
+
+    A unit can be in more than one state (e.g. both pending and stale); each call
+    filters to the one requested ``state``. Empty match -> empty ``results`` (never
+    an error). Missing base -> ``no_base``.
+    """
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
+    if state not in STATES:
+        raise LookupError(f"state must be one of {STATES}, got {state!r}")
+    try:
+        bref = base.resolve_base(root)
+    except base.BaseAbsentError as exc:
+        raise NoBase(f"LocalDictBase not set — run sync_base first ({exc})")
+
+    if state == "pending":
+        raw = flags.pending_units(root, bref.sha)
+        results = [{"unit": _clean_unit(r["unit"]), "branches": r["branches"]} for r in raw]
+    elif state == "divergent":
+        results = [
+            {"unit": _clean_unit(d["unit"]), "branches": d["branches"]}
+            for d in flags.compute_divergent(root, bref.sha)
+        ]
+    else:  # stale: invert [{branch, units}] -> [{unit, branches}]
+        agg = {}
+        for s in flags.compute_stale(root, bref.sha):
+            for unit in s["units"]:
+                agg.setdefault(unit, set()).add(s["branch"])
+        results = [
+            {"unit": _clean_unit(u), "branches": sorted(bs)} for u, bs in sorted(agg.items())
+        ]
+    return {
+        "ok": True,
+        "state": state,
+        "base_sha": bref.sha,
+        "count": len(results),
+        "results": results,
+    }

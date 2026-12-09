@@ -167,6 +167,29 @@ def compute_divergent(root, base_sha):
     return divergent
 
 
+def pending_units(root, base_sha):
+    """``[{"unit", "branches": [...]}, ...]`` — units with >=1 actor proposal over the base.
+
+    A branch "has a pending proposal" on a unit when it changed that unit relative
+    to **its own merge-base with the base** (its fork point) — *not* merely when it
+    differs from the base (which would also catch a branch that is simply behind).
+    This is the LocalDictDiff read side the ``search_by_state`` tool (tk16) needs;
+    it reuses the same ``_merge_base`` / ``changed_units`` primitives as
+    ``compute_divergent`` (which is this touched-map filtered to >=2 differing
+    branches), so there is one definition of "what a branch changed".
+    """
+    if not base_sha:
+        return []
+    touched = {}  # unit -> set(branch)
+    for branch in sorted(list_actor_branches(root)):
+        mb = _merge_base(root, branch, base_sha)
+        if not mb:
+            continue
+        for unit in changed_units(root, mb, branch):
+            touched.setdefault(unit, set()).add(branch)
+    return [{"unit": u, "branches": sorted(bs)} for u, bs in sorted(touched.items())]
+
+
 def recompute(root, base_sha):
     """Both flags as one dict, ready to merge into ``sync_base``'s report.
 

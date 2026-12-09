@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14/tk15 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14/tk15/tk16 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
-outcome level, *and* the MCP seams tk8/tk10/tk14 wired — ``sync_base``,
-``propose_add``/``propose_revise``, and the read tool ``lookup`` — driven against
+outcome level, *and* the MCP seams tk8/tk10/tk14-tk16 wired — ``sync_base``,
+``propose_add``/``propose_revise``, and the read tools ``lookup``/``list_domain``/
+``scan``/``search_by_state`` — driven against
 ``ZDICT_REPO``=temp (+ ``ZDICT_ACTOR``) so the real git behavior is exercised
 without touching the caller's clone. (tk1/tk2 alone exposed no seam; that changed
 once handlers landed. ``open_pr`` etc. stay not_implemented until tk18.)
@@ -856,6 +857,95 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk15-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk16 — search_by_state (pending / divergent / stale; one output shape)
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk16-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")                 # pending
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:hum")  # aligned
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+
+    # alice + claude revise the SAME unit (token) DIFFERENTLY -> divergent + pending
+    _commit_on(repo, "zdict/human/alice", "main", {"dictionary/ai-coding/token/en.md": "alice en\n"})
+    _commit_on(repo, "zdict/agent/claude", "main", {"dictionary/ai-coding/token/zh.md": "claude zh\n"})
+    # bob revises gloss -> pending (not divergent: only one branch touches it)
+    _commit_on(repo, "zdict/human/bob", "main", {"dictionary/ai-coding/gloss/en.md": "bob gloss\n"})
+
+    # advance base by moving gloss UPSTREAM only -> bob's fork lags -> gloss goes STALE.
+    # token is untouched upstream, so alice/claude are NOT stale (the pending-vs-behind trap).
+    g(["checkout", "-q", "main"], cwd=repo)
+    (repo / "dictionary" / "ai-coding" / "gloss" / "zh.md").write_text("upstream gloss zh move\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "upstream gloss move"], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    g(["branch", "-f", base.BASE_REF_NAME, "main"], cwd=repo)
+
+    pend = read.do_search_by_state("pending", repo_root=repo)
+    pmap = {r["unit"]: r["branches"] for r in pend["results"]}
+    check("search pending = units a branch itself changed (merge-base, not behind)",
+          set(pmap) == {"ai-coding/token", "ai-coding/gloss"}, str(pmap))
+    check("search pending token proposed by alice+claude, gloss by bob",
+          pmap.get("ai-coding/token") == ["zdict/agent/claude", "zdict/human/alice"]
+          and pmap.get("ai-coding/gloss") == ["zdict/human/bob"], str(pmap))
+    check("search pending uses clean sense ids (no dictionary/ prefix)",
+          all(not u.startswith("dictionary/") for u in pmap), str(pmap))
+
+    div = read.do_search_by_state("divergent", repo_root=repo)
+    dmap = {r["unit"]: r["branches"] for r in div["results"]}
+    check("search divergent = token only (gloss has a single proposer)",
+          set(dmap) == {"ai-coding/token"}
+          and dmap["ai-coding/token"] == ["zdict/agent/claude", "zdict/human/alice"], str(dmap))
+
+    stale = read.do_search_by_state("stale", repo_root=repo)
+    smap = {r["unit"]: r["branches"] for r in stale["results"]}
+    check("search stale = gloss:bob only (alice/claude are behind on an UNmoved unit, not stale)",
+          smap == {"ai-coding/gloss": ["zdict/human/bob"]}, str(smap))
+
+    check("search_by_state rejects an unknown state",
+          _raises(read.LookupError, read.do_search_by_state, "bogus", repo_root=repo))
+
+    # --- MCP seam (read tool, no actor) ---
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    os.environ.pop("ZDICT_ACTOR", None)
+    try:
+        s = server.handle_message(
+            {"jsonrpc": "2.0", "id": 60, "method": "tools/call",
+             "params": {"name": "search_by_state", "arguments": {"state": "pending"}}}, None)
+        sp = json.loads(s["result"]["content"][0]["text"])
+        check("seam search_by_state unbound -> isError False, pending hits",
+              s["result"].get("isError") is False and sp["ok"] is True
+              and {r["unit"] for r in sp["results"]} == {"ai-coding/token", "ai-coding/gloss"},
+              str(sp))
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("search_by_state", {"state": "divergent"})["content"][0]["text"])
+        check("search_by_state with no base -> no_base",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -865,5 +955,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14 primitives + sync_base + propose ledger + lookup read selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14/tk15/tk16 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state) selftest passed.")
 sys.exit(0)

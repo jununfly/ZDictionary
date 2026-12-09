@@ -83,6 +83,7 @@ check("propose_revise is implemented (tk10)", "propose_revise" in tools.IMPLEMEN
 check("lookup is implemented (tk14)", "lookup" in tools.IMPLEMENTED_HANDLERS)
 check("list_domain is implemented (tk15)", "list_domain" in tools.IMPLEMENTED_HANDLERS)
 check("scan is implemented (tk15)", "scan" in tools.IMPLEMENTED_HANDLERS)
+check("search_by_state is implemented (tk16)", "search_by_state" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})

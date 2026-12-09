@@ -159,7 +159,7 @@
 |---|---|---|---|---|
 | `lookup` | 读 | `word`, `domain?`, `facet?` | sense + base 内容 + 该 unit 上 pending proposals(各 actor/intent/state/⚠标记) | Q8b 读语义 |
 | `list_domain` / `scan` | 读 | `domain` / 跨域 | senses 列表(含 state) | Q15 粒度 |
-| `search_by_state` | 读 | `state ∈ {pending, divergent, stale}` | 命中的 unit 集合 | 让 Agent 主动发现未决分歧 |
+| `search_by_state` | 读 | `state ∈ {pending, divergent, stale}` | 命中 unit + 涉及 actor 分支(统一 `[{unit, branches}]`) | 让 Agent 主动发现未决分歧 |
 | `review_diff` | 读 | `actor?`(默认全部本机分支) | 本机各 actor 分支 vs base 的逐 unit 联合变更 + ⚠divergent/stale | **Agent 可调** |
 | `propose_add` | 写 | `sense.json` + facets | 新 commit on actor 分支 + 闸门结果 | 源头硬闸门 |
 | `propose_revise` | 写 | unit id + facet 变更 | 同上 | |
@@ -169,7 +169,7 @@
 | `rebase_branch` | 写(可选) | — | 仅 rebase 调用者自己分支到新 base + 重跑闸门 | **绝不隐式**;Q21b |
 | `open_pr` | 写(外部) | actor 分支 | 推分支 + 建 PR + 渲染 `|unit|base|diff|` 表 | Q11 Agent 自主;**不 merge** |
 
-> **落地进度(截至 tk15)**:`sync_base`(tk8 推进 + tk9 divergent/stale 重算)与 `propose_add`/`propose_revise` 的**提案 commit + trailer 机制已落地**——`scripts/zdict-mcp/propose.py`:一提案一 commit、append-only,写 trailer footer `Zdict-Actor` / `Zdict-Intent` / `Zdict-Parent-Base`(= `resolve_base().sha`),内容复用 sense-dir、只落 actor 分支/worktree,绝不碰 `zdict/base`/`main`。出参 `闸门结果` 列的**硬闸门接入待 tk13**(`#4` 的 reviewed_by 非法规则亦未落),`propose_deprecate`/`propose_retract` 待 tk11/tk12,`lookup` 已落地(tk14,`scripts/zdict-mcp/read.py`):从 `zdict/base` ref 读 base 内容(按 `equivalents` 大小写不敏感匹配 `word`,`domain`/`facet` 收窄)、并列出该 unit 上各 actor 分支的 pending 提案(`actor`/`intent`/`parent_base`/每分支最新 commit + 计数)与 divergent/stale 标记;pending 绝不并成 `aligned`(base 状态只由 `reviewed_by` 派生),无 base 报 `no_base` 而非退化读工作树。`list_domain`/`scan` 已落地(tk15,同 `read.py`):复用 `iter_base_senses` 枚举 base sense——`list_domain` 按域全列并给 `domain_known`(查 base 的 domains.json,区分拼错与真空域)、`scan` 跨域大小写不敏感匹配 `equivalents` 服务同形词消歧;两者每项只带 base 派生 state(aligned/pending/single-lang),pending/flags 分歧视图留 #16/#17,无 base 报 `no_base`。其余读工具(`search_by_state`/`review_diff`)与 `rebase_branch`/`open_pr` 仍为占位。
+> **落地进度(截至 tk16)**:`sync_base`(tk8 推进 + tk9 divergent/stale 重算)与 `propose_add`/`propose_revise` 的**提案 commit + trailer 机制已落地**——`scripts/zdict-mcp/propose.py`:一提案一 commit、append-only,写 trailer footer `Zdict-Actor` / `Zdict-Intent` / `Zdict-Parent-Base`(= `resolve_base().sha`),内容复用 sense-dir、只落 actor 分支/worktree,绝不碰 `zdict/base`/`main`。出参 `闸门结果` 列的**硬闸门接入待 tk13**(`#4` 的 reviewed_by 非法规则亦未落),`propose_deprecate`/`propose_retract` 待 tk11/tk12,`lookup` 已落地(tk14,`scripts/zdict-mcp/read.py`):从 `zdict/base` ref 读 base 内容(按 `equivalents` 大小写不敏感匹配 `word`,`domain`/`facet` 收窄)、并列出该 unit 上各 actor 分支的 pending 提案(`actor`/`intent`/`parent_base`/每分支最新 commit + 计数)与 divergent/stale 标记;pending 绝不并成 `aligned`(base 状态只由 `reviewed_by` 派生),无 base 报 `no_base` 而非退化读工作树。`list_domain`/`scan` 已落地(tk15,同 `read.py`):复用 `iter_base_senses` 枚举 base sense——`list_domain` 按域全列并给 `domain_known`(查 base 的 domains.json,区分拼错与真空域)、`scan` 跨域大小写不敏感匹配 `equivalents` 服务同形词消歧;两者每项只带 base 派生 state(aligned/pending/single-lang),pending/flags 分歧视图留 #16/#17,无 base 报 `no_base`。`search_by_state` 已落地(tk16,`read.py` + 新 `flags.pending_units`):按 `state ∈ {pending,divergent,stale}` 筛选命中 unit,统一出参 `[{unit, branches}]`(unit 剥 `dictionary/` 前缀与其它读工具一致)。`pending`=分支相对**自身 merge-base** 改动的 unit(不把「落后 base」误算成提案)、`divergent`/`stale` 取 `flags.compute_divergent`/`compute_stale`(stale 反转为 unit→branches);纯 git 重算、无 base 报 `no_base`。**至此 task4 读语义四项(`lookup`/`list_domain`/`scan`/`search_by_state`)全部落地。** 其余读工具(`review_diff`,属 task5)与 `rebase_branch`/`open_pr` 仍为占位。
 
 ---
 

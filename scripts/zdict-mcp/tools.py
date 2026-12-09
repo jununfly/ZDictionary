@@ -257,11 +257,26 @@ def _handle_scan(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_search_by_state(arguments):
+    """search_by_state tool (tk16, US #6): units in a local-disagreement state.
+
+    state ∈ {pending, divergent, stale}, all branch-derived and recomputed from git
+    (nothing stored). A read tool — no actor binding required; missing base -> no_base.
+    """
+    read = _lazy_read()
+    try:
+        res = read.do_search_by_state(arguments.get("state"))
+    except read.LookupError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
 IMPLEMENTED_HANDLERS = {
     "lookup": _handle_lookup,
     "list_domain": _handle_list_domain,
     "scan": _handle_scan,
+    "search_by_state": _handle_search_by_state,
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,
