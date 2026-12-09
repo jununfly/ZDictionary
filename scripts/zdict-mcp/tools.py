@@ -66,6 +66,13 @@ def load_checker():
 def check_gate(root):
     """Run the structural gate over a tree and return ``(errors, infos)``.
 
+    **The single gate entry (tk3 / Q13).** This is the one hook the *append*
+    (propose_*) and *review* (rebase_branch) paths call; CI invokes the very same
+    validator directly as ``scripts/check-dictionary.py``. All three consumers
+    therefore share one truth — the runtime never forks a second checker (design
+    -overview L109 "不另造校验"); ``selftest-zdict-mcp.py`` mechanically holds
+    that invariant (CI verdict == this call, and no second validator exists).
+
     Delegates entirely to the checker's ``check``. The gate validates *structure
     only* — it never derives or writes ``alignment.reviewed_by`` (ADR 0002).
     """

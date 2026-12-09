@@ -142,8 +142,9 @@
 5. **`schema/sense.schema.json` / `check-dictionary.py`**
    - 若 deprecate 走 `avoid`/`usage` 字段:确认现有 schema 是否已有这些字段(grep 命中 sense.json 里有 `avoid`),缺则扩 schema;**结构闸门新增一条**:提案 commit 试图携带 `reviewed_by` → 判非法(复用现有 "fabricated reviewed_by = error" 规则)。
    - retract:现有 checker 对"文件被删"的处理需验证(tombstone 在 base 侧才真删)。
-6. **CI / hooks**
-   - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。
+ 6. **CI / hooks**
+    - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。
+    - `[已落地 tk3]` 单一入口已认定并由机械测试守住:`tools.check_gate(root)` 是 append/review 共享的那一个入口(委派 `check-dictionary.py::check`),CI 直接跑同一脚本;`selftest-zdict-mcp.py` 断言 (i) 子进程 `check-dictionary.py --json` 与 `check_gate` 在同一树上判定逐项相等、退出码与 `ok` 一致,(ii) `load_checker()` 解析到的正是 `check-dictionary.py`,(iii) `scripts/zdict-mcp/` 内不含第二校验器(无 `def check(`、无 `import jsonschema`)。入口本身不改行为,`check_gate` 返回形状保持 `(errors, infos)`。
 
 ### C. 明确**不改**的东西(防误动)
 - ADR 0001 / 0002 正文:不改写,仅由 ADR 0003 引用。

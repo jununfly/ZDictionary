@@ -9,6 +9,9 @@ The seam = the MCP tool-dispatch surface (docs/plans/zdict-runtime/spec.md
   * tk0 — transport + registration + the not_implemented contract + reuse seams.
   * tk1 — ZDICT_ACTOR parsing, actor→(branch, worktree) binding derivation, and
     the write-path gate (unbound write -> actor_not_bound; reads never blocked).
+  * tk3 — check_gate is the single gate entry: the CLI (CI) and check_gate agree
+    on the same tree, the loaded validator *is* check-dictionary.py, and the
+    shell forks no second validator.
 
 Run: python3 scripts/selftest-zdict-mcp.py
 """
@@ -100,6 +103,33 @@ check("load_checker exposes check()", callable(getattr(ck, "check", None)))
 errors, infos = tools.check_gate(REPO_ROOT)
 check("check_gate returns (list, list)", isinstance(errors, list) and isinstance(infos, list),
       f"{type(errors)} {type(infos)}")
+
+# 9b. tk3 — check_gate is THE single gate entry; append/review + CI share one truth.
+#     (i) the loaded validator literally *is* scripts/check-dictionary.py;
+#     (ii) the CLI (what CI runs) and check_gate agree on the same tree;
+#     (iii) the runtime shell never forks a second validator.
+ck_path = Path(getattr(ck, "__file__", "")).resolve()
+check("load_checker resolves to check-dictionary.py",
+      ck_path == (REPO_ROOT / "scripts" / "check-dictionary.py").resolve(), str(ck_path))
+
+ci = subprocess.run(
+    [sys.executable, str(REPO_ROOT / "scripts" / "check-dictionary.py"), "--json"],
+    capture_output=True, text=True, timeout=30, cwd=str(REPO_ROOT),
+)
+ci_data = json.loads(ci.stdout)
+check("CI --json errors == check_gate errors", ci_data["errors"] == list(errors),
+      f"{len(ci_data['errors'])} != {len(errors)}")
+check("CI --json senses == check_gate infos", ci_data["senses"] == list(infos),
+      f"{len(ci_data['senses'])} != {len(infos)}")
+check("CI --json ok == (check_gate had no errors)",
+      ci_data["ok"] == (len(errors) == 0), str(ci_data.get("ok")))
+check("CI exit code == 0 iff no errors", (ci.returncode == 0) == (len(errors) == 0),
+      str(ci.returncode))
+
+_shell_src = "\n".join(p.read_text(encoding="utf-8") for p in PKG_DIR.glob("*.py"))
+check("no forked validator: shell defines no check(", "def check(" not in _shell_src)
+check("no forked validator: shell does not import jsonschema",
+      "import jsonschema" not in _shell_src)
 
 # 10. serve() end-to-end over a fake stdio pipe.
 in_lines = "\n".join([
