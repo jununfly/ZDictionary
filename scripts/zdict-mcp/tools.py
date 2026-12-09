@@ -149,6 +149,15 @@ def _lazy_sync():
     return sync
 
 
+def _lazy_propose():
+    """Import ``propose`` on demand (same circularity reason as ``_lazy_sync``)."""
+    try:
+        from . import propose  # package mode
+    except ImportError:
+        import propose  # type: ignore  # direct-script mode
+    return propose
+
+
 def _handle_sync_base(arguments):
     """sync_base tool (tk8): fetch + fast-forward LocalDictBase under one flock.
 
@@ -165,8 +174,41 @@ def _handle_sync_base(arguments):
     return _json_result({"ok": True, **report}, is_error=False)
 
 
+def _handle_propose_add(arguments):
+    """propose_add tool (tk10): append an ``add`` proposal commit on the actor branch.
+
+    Re-resolves the actor binding from ``ZDICT_ACTOR`` (no session state) and
+    writes a new sense dir with the three trailers. The structural gate is *not*
+    run here (tk13). Domain errors return a structured ``isError`` report.
+    """
+    propose = _lazy_propose()
+    try:
+        res = propose.do_propose(
+            "add", sense=arguments.get("sense"), facets=arguments.get("facets")
+        )
+    except propose.ProposeError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
+def _handle_propose_revise(arguments):
+    """propose_revise tool (tk10): append a ``revise`` commit (full-file replacement)."""
+    propose = _lazy_propose()
+    try:
+        res = propose.do_propose(
+            "revise", unit=arguments.get("unit"), changes=arguments.get("changes")
+        )
+    except propose.ProposeError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
-IMPLEMENTED_HANDLERS = {"sync_base": _handle_sync_base}
+IMPLEMENTED_HANDLERS = {
+    "sync_base": _handle_sync_base,
+    "propose_add": _handle_propose_add,
+    "propose_revise": _handle_propose_revise,
+}
 
 
 # --- tool surface (§6). name / description / inputSchema. -------------------

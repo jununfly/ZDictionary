@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for tk2/tk7 git primitives.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10 layer.
 
-Covers the *internal* primitives (worktree lifecycle, sync lock, fetch-under-
-lock, LocalDictBase define/resolve) at the git-visible-outcome level, per the
-tk1/tk2 decision: no MCP-seam exposure yet (sync_base/lookup/propose handlers
-stay not_implemented until tk8/tk10/tk14 wire them).
+Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
+LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
+outcome level, *and* the MCP seams tk8/tk10 wired — ``sync_base`` and
+``propose_add``/``propose_revise`` — driven against ``ZDICT_REPO``=temp (+
+``ZDICT_ACTOR``) so the real git behavior is exercised without touching the
+caller's clone. (tk1/tk2 alone exposed no seam; that changed once tk8/tk10 landed
+handlers. ``lookup``/``open_pr`` etc. stay not_implemented until tk14/tk18.)
 
 Everything runs against throwaway temp repos — **never the real clone**. The
 final guard asserts the real repo still has no ``.git/zdict`` side effects.
@@ -33,6 +36,7 @@ import actor  # noqa: E402
 import base  # noqa: E402
 import flags  # noqa: E402
 import lock  # noqa: E402
+import propose  # noqa: E402
 import server  # noqa: E402
 import sync  # noqa: E402
 import tools  # noqa: E402
@@ -487,6 +491,122 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk9-") as tmp:
     else:
         os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk10 — propose_add / propose_revise (proposal = commit + trailers, append-only)
+# ===========================================================================
+def _facet_md(sid, lang, word, body):
+    return f"---\nsense: {sid}\nlang: {lang}\nword: {word}\nstatus: draft\n---\n{body}\n"
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk10-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)          # identity so commits work
+    g(["config", "user.email", "t@t"], cwd=repo)
+    _mk_unit(repo, "ai-coding", "seed", "seed\n")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_ACTOR"] = "human:alice"
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        # --- propose_add over the dispatch -> real handler path ---
+        add_args = {
+            "sense": {
+                "schema_version": "1", "id": "ai-coding/greedy", "domain": "ai-coding",
+                "equivalents": {"en": "Greedy", "zh": "贪心"}, "langs": ["en", "zh"],
+                "alignment": {"reviewed_by": None, "reviewed_on": None},
+            },
+            "facets": {
+                "en": _facet_md("ai-coding/greedy", "en", "Greedy", "always take the max"),
+                "zh": _facet_md("ai-coding/greedy", "zh", "贪心", "总是取最大"),
+            },
+        }
+        add_res = json.loads(tools.dispatch("propose_add", add_args)["content"][0]["text"])
+        check("propose_add ok", add_res.get("ok") is True, str(add_res))
+        check("propose_add intent/unit",
+              add_res.get("intent") == "add" and add_res.get("unit") == "ai-coding/greedy",
+              str(add_res))
+        check("propose_add parent_base == zdict/base",
+              add_res.get("parent_base") == base_sha, str(add_res.get("parent_base")))
+        actor_branch = "zdict/human/alice"
+        check("propose_add commit == actor branch head",
+              g(["rev-parse", f"refs/heads/{actor_branch}"], cwd=repo).stdout.strip()
+              == add_res["commit"], str(add_res))
+        body = g(["show", "--no-patch", "--format=%B", add_res["commit"]], cwd=repo).stdout
+        tr = propose.parse_trailers(body)
+        check("trailers round-trip actor/intent/parent-base",
+              tr == {"Zdict-Actor": "human:alice", "Zdict-Intent": "add",
+                     "Zdict-Parent-Base": base_sha}, str(tr))
+        check("sense.json committed on branch",
+              g(["cat-file", "-e", f"{add_res['commit']}:dictionary/ai-coding/greedy/sense.json"],
+                cwd=repo, check_ok=False).returncode == 0)
+        check("both facets committed on branch",
+              g(["ls-tree", "--name-only", f"{add_res['commit']}:dictionary/ai-coding/greedy"],
+                cwd=repo).stdout.split() == ["en.md", "sense.json", "zh.md"])
+
+        # --- base + main untouched by a proposal (append onto actor only) ---
+        check("zdict/base unchanged by propose_add",
+              g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == base_sha)
+        check("main unchanged by propose_add",
+              g(["rev-parse", "main"], cwd=repo).stdout.strip() == base_sha)
+
+        # --- propose_revise is a CHILD commit (append-only), full-file replace ---
+        new_zh = _facet_md("ai-coding/greedy", "zh", "贪心", "贪心 = 局部最优")
+        rev_res = json.loads(tools.dispatch(
+            "propose_revise", {"unit": "ai-coding/greedy", "changes": {"zh": new_zh}}
+        )["content"][0]["text"])
+        check("propose_revise ok", rev_res.get("ok") is True and rev_res.get("intent") == "revise",
+              str(rev_res))
+        check("revise commit parent == add commit",
+              g(["rev-parse", f"{rev_res['commit']}^"], cwd=repo).stdout.strip()
+              == add_res["commit"], "revise must append, not rewrite")
+        check("revise replaced zh facet",
+              g(["show", f"{rev_res['commit']}:dictionary/ai-coding/greedy/zh.md"],
+                cwd=repo).stdout == new_zh)
+        check("revise left en facet untouched",
+              g(["show", f"{rev_res['commit']}:dictionary/ai-coding/greedy/en.md"],
+                cwd=repo).stdout
+              == add_args["facets"]["en"])
+        check("revise trailers carry parent-base",
+              propose.parse_trailers(
+                  g(["show", "--no-patch", "--format=%B", rev_res["commit"]], cwd=repo).stdout
+              )["Zdict-Intent"] == "revise")
+        check("zdict/base still unchanged by propose_revise",
+              g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip() == base_sha)
+
+        # --- deprecate/retract are not tk10 (deferred to tk11/tk12) ---
+        dep = json.loads(tools.dispatch(
+            "propose_revise", {"unit": "ai-coding/greedy", "changes": {}}
+        )["content"][0]["text"])
+        check("empty changes rejected (bad_proposal_input)",
+              dep.get("ok") is False and dep.get("code") == "bad_proposal_input", str(dep))
+
+        # --- no base -> refused, no branch/write side effects ---
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nobase = json.loads(tools.dispatch("propose_add", add_args)["content"][0]["text"])
+        check("propose with no base -> no_base (refused)",
+              nobase.get("ok") is False and nobase.get("code") == "no_base", str(nobase))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -496,5 +616,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9 primitives + sync_base (divergent/stale) selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10 primitives + sync_base + propose ledger selftest passed.")
 sys.exit(0)

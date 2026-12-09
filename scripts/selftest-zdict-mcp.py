@@ -12,6 +12,9 @@ The seam = the MCP tool-dispatch surface (docs/plans/zdict-runtime/spec.md
   * tk3 — check_gate is the single gate entry: the CLI (CI) and check_gate agree
     on the same tree, the loaded validator *is* check-dictionary.py, and the
     shell forks no second validator.
+  * tk10 — propose_add/propose_revise are registered + wired to the real handler
+    (env-driven, gated); the git-facing propose seam itself runs in
+    selftest-zdict-worktree.py against ZDICT_REPO=temp.
 
 Run: python3 scripts/selftest-zdict-mcp.py
 """
@@ -20,8 +23,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PKG_DIR = Path(__file__).resolve().parent / "zdict-mcp"
@@ -68,10 +73,13 @@ else:
     check("every listed tool has name+inputSchema", True)
 
 # 4. every not-yet-implemented tool returns the not_implemented contract (never a
-#    silent success). Implemented handlers (sync_base, tk8) are EXCLUDED here so this
-#    protocol test never drives a real git operation against the caller's clone —
-#    sync_base's seam coverage lives in selftest-zdict-worktree.py (ZDICT_REPO=temp).
+#    silent success). Implemented handlers (sync_base tk8, propose_add/revise tk10)
+#    are EXCLUDED here so this protocol test never drives a real git operation
+#    against the caller's clone — their seam coverage lives in
+#    selftest-zdict-worktree.py (ZDICT_REPO=temp + ZDICT_ACTOR).
 check("sync_base is implemented (tk8)", "sync_base" in tools.IMPLEMENTED_HANDLERS)
+check("propose_add is implemented (tk10)", "propose_add" in tools.IMPLEMENTED_HANDLERS)
+check("propose_revise is implemented (tk10)", "propose_revise" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})
@@ -204,10 +212,36 @@ wb = server.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
                             "params": {"name": "propose_add", "arguments": {}}}, unbound)
 check("unbound + write -> actor_not_bound", wb["result"].get("isError") is True
       and server.ACTOR_NOT_BOUND_CODE in wb["result"]["content"][0]["text"], str(wb))
+# bound + a *still-stubbed* write tool -> not_implemented (propose_add/revise are
+# now real and must not be driven here — they run git against ZDICT_REPO, which
+# is only pointed at a temp fixture inside selftest-zdict-worktree.py).
 wc = server.handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
-                            "params": {"name": "propose_add", "arguments": {}}}, bound)
-check("bound + write -> not_implemented", wc["result"].get("isError") is True
+                            "params": {"name": "open_pr", "arguments": {}}}, bound)
+check("bound + write (stubbed tool) -> not_implemented", wc["result"].get("isError") is True
       and tools.NOT_IMPLEMENTED_CODE in wc["result"]["content"][0]["text"], str(wc))
+# bound + a *real* write tool, but no ZDICT_ACTOR env -> the handler's own actor
+# re-resolution fails cleanly (isError). Proves the write gate reaches the real
+# handler and the handler is env-driven, not arg-driven. Env is isolated so this
+# is deterministic and can never touch the caller's clone (ZDICT_REPO -> a throwaway).
+_saved_actor = os.environ.get("ZDICT_ACTOR")
+_saved_repo = os.environ.get("ZDICT_REPO")
+os.environ.pop("ZDICT_ACTOR", None)
+os.environ["ZDICT_REPO"] = tempfile.mkdtemp(prefix="zdict-norepo-")
+wr = server.handle_message({"jsonrpc": "2.0", "id": 135, "method": "tools/call",
+                            "params": {"name": "propose_add", "arguments": {"sense": {"id": "x/y"}}}},
+                           bound)
+check("bound + real write tool, no actor env -> actor_not_bound isError",
+      wr["result"].get("isError") is True
+      and "actor_not_bound" in wr["result"]["content"][0]["text"], str(wr))
+shutil.rmtree(os.environ["ZDICT_REPO"], ignore_errors=True)
+if _saved_actor is None:
+    os.environ.pop("ZDICT_ACTOR", None)
+else:
+    os.environ["ZDICT_ACTOR"] = _saved_actor
+if _saved_repo is None:
+    os.environ.pop("ZDICT_REPO", None)
+else:
+    os.environ["ZDICT_REPO"] = _saved_repo
 rc = server.handle_message({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
                             "params": {"name": "lookup", "arguments": {"word": "x"}}}, unbound)
 check("unbound + read -> not blocked", tools.NOT_IMPLEMENTED_CODE in rc["result"]["content"][0]["text"], str(rc))
@@ -224,20 +258,23 @@ if _saved is None:
 else:
     os.environ["ZDICT_ACTOR"] = _saved
 
-# 18. subprocess with ZDICT_ACTOR injected (per-actor startup config).
+# 18. subprocess with ZDICT_ACTOR injected (per-actor startup config). A *stubbed*
+# write tool (open_pr) is used so this transport test never runs git; the real
+# propose handler is exercised over ZDICT_REPO=temp in selftest-zdict-worktree.py.
 bound_lines = "\n".join([
     json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
     json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {"name": "propose_add", "arguments": {}}}),
+                "params": {"name": "open_pr", "arguments": {}}}),
 ]) + "\n"
 p2 = subprocess.run([sys.executable, str(PKG_DIR / "server.py")], input=bound_lines,
                     capture_output=True, text=True, timeout=30,
-                    env={**os.environ, "ZDICT_ACTOR": "agent:claude"})
+                    env={**os.environ, "ZDICT_ACTOR": "agent:claude",
+                         "ZDICT_REPO": tempfile.mkdtemp(prefix="zdict-sub-")})
 s2 = [json.loads(l) for l in p2.stdout.splitlines() if l.strip()]
 check("subprocess bound: exit 0", p2.returncode == 0, p2.stderr)
 check("subprocess bound: initialize branch", len(s2) >= 1
       and s2[0]["result"].get("zdict", {}).get("binding", {}).get("branch") == "zdict/agent/claude", p2.stdout)
-check("subprocess bound: propose_add not_implemented", len(s2) >= 2
+check("subprocess bound: open_pr not_implemented", len(s2) >= 2
       and tools.NOT_IMPLEMENTED_CODE in s2[1]["result"]["content"][0]["text"], p2.stdout)
 
 print()

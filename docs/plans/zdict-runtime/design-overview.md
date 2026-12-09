@@ -169,6 +169,8 @@
 | `rebase_branch` | 写(可选) | — | 仅 rebase 调用者自己分支到新 base + 重跑闸门 | **绝不隐式**;Q21b |
 | `open_pr` | 写(外部) | actor 分支 | 推分支 + 建 PR + 渲染 `|unit|base|diff|` 表 | Q11 Agent 自主;**不 merge** |
 
+> **落地进度(截至 tk10)**:`sync_base`(tk8 推进 + tk9 divergent/stale 重算)与 `propose_add`/`propose_revise` 的**提案 commit + trailer 机制已落地**——`scripts/zdict-mcp/propose.py`:一提案一 commit、append-only,写 trailer footer `Zdict-Actor` / `Zdict-Intent` / `Zdict-Parent-Base`(= `resolve_base().sha`),内容复用 sense-dir、只落 actor 分支/worktree,绝不碰 `zdict/base`/`main`。出参 `闸门结果` 列的**硬闸门接入待 tk13**(`#4` 的 reviewed_by 非法规则亦未落),`propose_deprecate`/`propose_retract` 待 tk11/tk12,读工具(`lookup`/`list_domain`/`scan`/`search_by_state`/`review_diff`)与 `rebase_branch`/`open_pr` 仍为占位。
+
 ---
 
 ## 7. 待定 / v2(本轮刻意不做)
