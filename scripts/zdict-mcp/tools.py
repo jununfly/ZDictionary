@@ -63,7 +63,7 @@ def load_checker():
     return module
 
 
-def check_gate(root, forbid_reviewed_by=False):
+def check_gate(root, forbid_reviewed_by=False, extra_registered=None):
     """Run the structural gate over a tree and return ``(errors, infos)``.
 
     **The single gate entry (tk3 / Q13).** This is the one hook the *append*
@@ -80,10 +80,19 @@ def check_gate(root, forbid_reviewed_by=False):
     pass True; CI/base keep the default (False), where a signed sense is the legal
     ``aligned`` state.
 
+    ``extra_registered`` (tk6) is the set of sense ids still registered **in base**
+    though absent from ``root`` — the units this branch has *retracted* (a tombstone
+    whose real removal lands only at merge). A ``see_also`` into that set is not a
+    dangling error at append/review; the append path supplies it from
+    ``flags.tombstoned_ids``. CI/base omit it (None) so a merged-away unit leaves a
+    genuine dangling reference the maintainer must reconcile.
+
     Delegates entirely to the checker's ``check``. The gate validates *structure
     only* — it never derives or writes ``alignment.reviewed_by`` (ADR 0002).
     """
-    return load_checker().check(Path(root), forbid_reviewed_by=forbid_reviewed_by)
+    return load_checker().check(
+        Path(root), forbid_reviewed_by=forbid_reviewed_by, extra_registered=extra_registered
+    )
 
 
 def run_git(args, cwd=None):

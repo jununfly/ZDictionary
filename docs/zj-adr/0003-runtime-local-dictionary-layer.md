@@ -75,7 +75,12 @@ clone. Everything that holds state stays in git.
 - **Two deletion verbs.** `retract` is a tombstone proposal (the branch deletes
   the unit's files; the real removal lands only when the maintainer merges).
   `deprecate` keeps the files and marks the term obsolete via the existing
-  `avoid` / `usage` fields. Neither touches alignment.
+  `avoid` / `usage` fields. Neither touches alignment. (Gate side, tk6: because
+  the tombstone is branch-local until merge, the structural gate lets a surviving
+  facet's `see_also` still point at a base-registered unit the branch dropped —
+  via `check(..., extra_registered=base_ids − branch_ids)`. A base/CI check omits
+  that set, so a reference left dangling *after* a real merge is still a hard
+  error; the only relaxation is `see_also`, never the manifest/facet shape.)
 - **Write path leaves the device via PR; merge stays human.** An Agent may open a
   PR autonomously (`open_pr` pushes its actor branch and renders the PR body as a
   `|atomic unit|base|diff|` Markdown table). **Merging the PR and filling

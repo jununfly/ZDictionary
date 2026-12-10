@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk14-tk18 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
@@ -1435,6 +1435,98 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk11-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk6 — retract tombstone gate (branch deletes a referenced unit; real removal at merge)
+# ===========================================================================
+# A retract deletes a unit's files on the actor branch, but ADR 0003 defers the
+# real removal to maintainer merge. So a surviving facet may still see_also -> the
+# retracted unit; the append/review gate tolerates a reference that resolves against
+# base (``extra_registered``), while a CI/base check (empty extra) stays strict.
+with tempfile.TemporaryDirectory(prefix="zdict-tk6-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+
+    def _single_en(sid, word, see_also=()):
+        dom, slug = sid.split("/")
+        d = repo / "dictionary" / dom / slug
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "sense.json").write_text(json.dumps({
+            "schema_version": "1", "id": sid, "domain": dom,
+            "equivalents": {"en": word}, "langs": ["en"],
+            "alignment": {"reviewed_by": None, "reviewed_on": None}}, ensure_ascii=False))
+        fm = f"sense: {sid}\nlang: en\nword: {word}\nstatus: ready\n"
+        if see_also:
+            fm += "see_also: [" + ", ".join(see_also) + "]\n"
+        (d / "en.md").write_text(f"---\n{fm}---\n# {word}\nbody\n")
+
+    _single_en("ai-coding/alpha", "Alpha", ["ai-coding/beta"])   # references beta
+    _single_en("ai-coding/beta", "Beta")                          # to be retracted
+    _with_gate_layout(repo)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_REF_NAME], cwd=repo).stdout.strip()
+
+    e0, _ = tools.check_gate(repo)
+    check("tk6 base tree (alpha->beta, both present) is clean", e0 == [], str(e0))
+
+    # The actor tombstones beta on its branch (delete the unit dir in its worktree).
+    b = actor.resolve_binding("human:alice", repo_root=repo)
+    worktree.ensure_worktree(b, base.BASE_REF_NAME, repo_root=repo)
+    wtp = Path(b.worktree)
+    shutil.rmtree(wtp / "dictionary" / "ai-coding" / "beta")
+
+    tomb = flags.tombstoned_ids(repo, base_sha, wtp)
+    check("tk6 tombstoned_ids = the retracted unit (checker id, no dictionary/ prefix)",
+          tomb == {"ai-coding/beta"}, str(tomb))
+
+    ok_errs, _ = tools.check_gate(wtp, extra_registered=tomb)
+    check("tk6 gate with extra_registered tolerates the dangling see_also (append/review)",
+          ok_errs == [], str(ok_errs))
+    strict_errs, _ = tools.check_gate(wtp)
+    check("tk6 gate without extra (CI/base) rejects the now-dangling see_also",
+          any("see_also target 'ai-coding/beta'" in e for e in strict_errs), str(strict_errs))
+
+    # end-to-end: the append gate wired through propose tolerates the branch tombstone,
+    # so a subsequent legal proposal on the same branch is not rejected for beta's absence.
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_ACTOR"] = "human:alice"
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        res = json.loads(tools.dispatch("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/gamma", "domain": "ai-coding",
+                      "equivalents": {"en": "Gamma"}, "langs": ["en"],
+                      "alignment": {"reviewed_by": None, "reviewed_on": None}},
+            "facets": {"en": _rev_md("ai-coding/gamma", "en", "Gamma", "a new term")},
+        })["content"][0]["text"])
+        check("tk6 append gate tolerates the branch tombstone (propose lands, gate ok)",
+              res.get("ok") is True and res.get("gate", {}).get("ok") is True, str(res))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
+    # the tombstone is branch-local: base still registers beta (real removal deferred).
+    check("tk6 real removal deferred — base still has beta",
+          g(["cat-file", "-e", f"{base_sha}:dictionary/ai-coding/beta/sense.json"],
+            cwd=repo, check_ok=False).returncode == 0)
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -1444,5 +1536,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate) + append gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate) + append gate + tk6 retract tombstone gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
 sys.exit(0)

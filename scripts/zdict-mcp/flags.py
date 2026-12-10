@@ -23,10 +23,10 @@ from __future__ import annotations
 from pathlib import Path
 
 try:  # package import
-    from .tools import run_git
+    from .tools import run_git, load_checker
     from . import base
 except ImportError:  # direct script run
-    from tools import run_git  # type: ignore
+    from tools import run_git, load_checker  # type: ignore
     import base  # type: ignore
 
 # A "unit" is an atomic sense directory ``dictionary/<domain>/<slug>/`` (ADR 0001:
@@ -200,3 +200,46 @@ def recompute(root, base_sha):
         "divergent": compute_divergent(root, base_sha),
         "stale": compute_stale(root, base_sha),
     }
+
+
+# --- retract tombstone (tk6 — gate side) -------------------------------------
+
+_BASE_SENSE_SUFFIX = "/sense.json"
+
+
+def _sense_id_from_path(path):
+    """``dictionary/<domain>/<slug>/sense.json`` -> ``<domain>/<slug>``, else None.
+
+    The checker identifies senses by that id (its ``sense_ids_present`` walk), so
+    the tombstone set is produced in the *same* form the gate compares against —
+    one id vocabulary, no ``dictionary/`` prefix to trip over.
+    """
+    parts = path.split("/")
+    if len(parts) >= 4 and parts[0] == "dictionary" and path.endswith(_BASE_SENSE_SUFFIX):
+        return f"{parts[1]}/{parts[2]}"
+    return None
+
+
+def tombstoned_ids(root, base_sha, tree_dir):
+    """Sense ids (``<domain>/<slug>``) registered in base but absent from ``tree_dir``.
+
+    These are the units a branch has **retracted** — a tombstone whose real removal
+    lands only at merge (ADR 0003). The append/review gate feeds this set as
+    ``extra_registered`` so a surviving facet's ``see_also`` into a base unit this
+    branch already dropped is not a hard error before the merge. A target that lives
+    neither on the tree nor in base stays a genuine dangling ``see_also``.
+
+    Pure read: ``git ls-tree`` of the base snapshot (no checkout) plus a directory
+    walk of ``tree_dir`` reusing the checker's own ``sense_ids_present`` — so the
+    branch side is counted exactly as the gate counts it (no second sense-id rule).
+    """
+    if not base_sha:
+        return set()
+    proc = run_git(
+        ["ls-tree", "-r", "--name-only", base_sha, "--", "dictionary/"], cwd=root
+    )
+    if proc.returncode != 0:
+        return set()
+    base_ids = {sid for sid in (_sense_id_from_path(ln.strip()) for ln in proc.stdout.splitlines()) if sid}
+    present = load_checker().sense_ids_present(Path(tree_dir) / "dictionary")
+    return base_ids - present

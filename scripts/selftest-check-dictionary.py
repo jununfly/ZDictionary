@@ -183,6 +183,33 @@ def main():
                           "zh": sid_fm("ai-coding/p3", "zh", "核")}},
         True, "aligned"))
 
+    # tk6 — retract tombstone: a branch deletes a unit, but real removal lands only
+    # at merge, so a surviving facet may still see_also -> the retracted unit. The
+    # gate tolerates a reference that resolves against `extra_registered` (the ids
+    # still registered in base); a target that lives nowhere is still an error.
+    def run_extra(name, senses, extra, expect_ok):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            build(root, senses)
+            fix_ids(root)
+            errors, _ = checker.check(root, extra_registered=extra)
+            ok = (not errors) == expect_ok
+            print(f"  [{'PASS' if ok else 'FAIL'}] {name}: errors={len(errors)}"
+                  + ("" if not errors else f" :: {errors[0]}"))
+            return ok
+
+    _alpha_ref_beta = {"ai-coding/alpha": {"en": sid_fm("ai-coding/alpha", "en", "alpha",
+                                                        see_also=["ai-coding/beta"])}}
+    # beta absent from the tree (retracted on the branch), still registered in base ->
+    results.append(run_extra("retract: see_also into a base-registered tombstone is tolerated",
+        _alpha_ref_beta, {"ai-coding/beta"}, True))
+    # ... but the SAME tree checked as base/CI (empty extra) is a genuine dangling ref ->
+    results.append(run_extra("retract: base/CI (no extra) still rejects the dangling see_also",
+        _alpha_ref_beta, set(), False))
+    # a target that exists neither on the tree nor in base is never rescued by extra ->
+    results.append(run_extra("retract: extra does not excuse a truly-ghost target",
+        _alpha_ref_beta, {"ai-coding/something-else"}, False))
+
     print("\n" + ("SELFTEST OK" if all(results) else "SELFTEST FAILED"))
     return 0 if all(results) else 1
 

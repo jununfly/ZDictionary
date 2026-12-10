@@ -35,11 +35,13 @@ try:  # package import
     from .tools import run_git, runtime_repo_root, check_gate
     from . import actor
     from . import base
+    from . import flags
     from . import worktree as wt
 except ImportError:  # direct script run
     from tools import run_git, runtime_repo_root, check_gate  # type: ignore
     import actor  # type: ignore
     import base  # type: ignore
+    import flags  # type: ignore
     import worktree as wt  # type: ignore
 
 # The four proposal intents (ADR 0003 L39-40). add/revise landed in tk10, deprecate
@@ -363,8 +365,13 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
         written.append(rel)
 
     # full-tree structural check on the would-be branch state (default mode: the
-    # inherited base content is legal; only the proposal's changes can fail it)
-    gate_errors, _gate_infos = check_gate(wtp)
+    # inherited base content is legal; only the proposal's changes can fail it).
+    # ``extra_registered`` (tk6): a unit this branch has retracted (a tombstone whose
+    # real removal lands at merge) still counts as a valid ``see_also`` target, so a
+    # surviving facet referencing it is not a hard error before the maintainer merges.
+    gate_errors, _gate_infos = check_gate(
+        wtp, extra_registered=flags.tombstoned_ids(root, bref.sha, wtp)
+    )
     if gate_errors:
         _discard(wtp, stage_path)  # restore worktree; branch HEAD never moves
         raise GateRejected(
