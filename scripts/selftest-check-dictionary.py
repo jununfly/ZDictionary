@@ -38,12 +38,15 @@ def build(root: Path, senses: dict):
         d.mkdir(parents=True, exist_ok=True)
         langs = sorted(k for k in facets if not k.startswith("__"))
         reviewed = facets.get("__review__")
+        deprecated = facets.get("__deprecated__")  # tk5: machine-side deprecation flag
         equivalents = {lg: facets[lg]["fm"]["word"] for lg in langs}
         sense = {
             "schema_version": "1", "id": sid, "domain": dom,
             "equivalents": equivalents, "langs": langs,
             "alignment": {"reviewed_by": reviewed, "reviewed_on": "2026-12-06" if reviewed else None},
         }
+        if deprecated is not None:
+            sense["deprecated"] = deprecated
         (d / "sense.json").write_text(json.dumps(sense, ensure_ascii=False, indent=2))
         for lg in langs:
             fm = facets[lg]["fm"]
@@ -154,6 +157,25 @@ def main():
                           "zh": sid_fm("ai-coding/p1", "zh", "题")}}))
     results.append(run_forbid("proposal mode: signed single-facet sense is illegal too",
         {"ai-coding/p2": {"__review__": "human", "en": sid_fm("ai-coding/p2", "en", "p2")}}))
+
+    # tk5 — deprecation is dual-track (design Q14): machine flag in sense.json +
+    # **Avoid:** guidance in EVERY facet; the checker forbids the two disagreeing.
+    results.append(run("deprecated sense with Avoid in every facet is legal",
+        {"ai-coding/d1": {"__deprecated__": {"since": "2026-12-10",
+                                             "replacement": "ai-coding/y", "reason": "obsolete"},
+                          "en": sid_fm("ai-coding/d1", "en", "d1"),
+                          "zh": sid_fm("ai-coding/d1", "zh", "废")}},
+        True, "pending"))
+    results.append(run("deprecated sense WITHOUT Avoid guidance is illegal",
+        {"ai-coding/d2": {"__deprecated__": {"reason": "obsolete"},
+                          "en": sid_fm("ai-coding/d2", "en", "d2", avoid=False),
+                          "zh": sid_fm("ai-coding/d2", "zh", "废", avoid=False)}},
+        False))
+    results.append(run("deprecated with empty reason rejected by schema minLength",
+        {"ai-coding/d3": {"__deprecated__": {"reason": ""},
+                          "en": sid_fm("ai-coding/d3", "en", "d3"),
+                          "zh": sid_fm("ai-coding/d3", "zh", "废")}},
+        False))
     # and the SAME tree stays legal in default mode — the rule is proposal-scoped,
     # base/CI behaviour (aligned) is untouched.
     results.append(run("default mode: same signed tree is still legal (aligned)",

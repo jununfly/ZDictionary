@@ -289,6 +289,19 @@ def check(root: Path, *, forbid_reviewed_by=False):
                     f"{sid}: sense.langs {sorted(declared_langs)} != facet files {sorted(disk_langs)}"
                 )
 
+            # deprecation is dual-track (tk5, design Q14): the machine signal lives
+            # in sense.json (`deprecated`), the human guidance in EVERY facet's
+            # **Avoid:** section. The two cannot disagree — a deprecated sense whose
+            # facet carries no Avoid guidance is an error.
+            _dep = mdoc.get("deprecated")
+            if isinstance(_dep, dict) and _dep.get("reason"):
+                for lang, (fdoc, body, _md) in facets.items():
+                    if not _markers(body)["avoid"]:
+                        errors.append(
+                            f"{sid}/{lang}.md: sense is deprecated but this facet has no "
+                            "**Avoid:** guidance (a deprecation must steer readers)"
+                        )
+
             # each facet: sense==id, lang==stem, word==equivalents[lang]
             for lang, (fdoc, _body, _md) in facets.items():
                 if fdoc.get("sense") != sid:
