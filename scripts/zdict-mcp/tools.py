@@ -260,6 +260,27 @@ def _handle_propose_deprecate(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_propose_retract(arguments):
+    """propose_retract tool (tk12): tombstone delete commit on the actor branch.
+
+    Deletes the unit's files on the branch (``facet?`` narrows to one language); the
+    real removal lands only at maintainer merge (ADR 0003). It flows through the same
+    hard append gate — tk6's ``extra_registered`` tolerates a surviving ``see_also``
+    into the retracted unit, so the tombstone is appendable while base still has it.
+    """
+    propose = _lazy_propose()
+    try:
+        res = propose.do_propose(
+            "retract",
+            unit=arguments.get("unit"),
+            facet=arguments.get("facet"),
+            reason=arguments.get("reason"),
+        )
+    except propose.ProposeError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 def _handle_lookup(arguments):
     """lookup tool (tk14): base content + pending proposals + flags for a word.
 
@@ -360,6 +381,7 @@ IMPLEMENTED_HANDLERS = {
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,
     "propose_deprecate": _handle_propose_deprecate,
+    "propose_retract": _handle_propose_retract,
     "open_pr": _handle_open_pr,
 }
 

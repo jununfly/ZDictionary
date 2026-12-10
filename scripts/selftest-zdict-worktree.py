@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk14-tk18 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
@@ -1527,6 +1527,125 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk6-") as tmp:
           g(["cat-file", "-e", f"{base_sha}:dictionary/ai-coding/beta/sense.json"],
             cwd=repo, check_ok=False).returncode == 0)
 
+# ===========================================================================
+# tk12 — propose_retract (tombstone delete commit; real removal deferred to merge)
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk12-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    # alpha (single-facet) references beta via see_also — the tk6 dangling case.
+    ad = repo / "dictionary" / "ai-coding" / "alpha"
+    ad.mkdir(parents=True)
+    (ad / "sense.json").write_text(json.dumps({
+        "schema_version": "1", "id": "ai-coding/alpha", "domain": "ai-coding",
+        "equivalents": {"en": "Alpha"}, "langs": ["en"],
+        "alignment": {"reviewed_by": None, "reviewed_on": None}}))
+    (ad / "en.md").write_text(
+        "---\nsense: ai-coding/alpha\nlang: en\nword: Alpha\nstatus: ready\n"
+        "see_also: [ai-coding/beta]\n---\n# Alpha\nbody\n")
+    _mk_sense(repo, "ai-coding", "beta", "Beta", "贝塔")        # whole-unit retract target
+    _mk_sense(repo, "ai-coding", "gamma", "Gamma", "伽马")      # facet retract target
+    _with_gate_layout(repo)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_REF_NAME], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_ACTOR"] = "human:alice"
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        # --- whole-unit retract of a see_also-referenced unit passes the gate (tk6) ---
+        rw = json.loads(tools.dispatch("propose_retract", {
+            "unit": "ai-coding/beta", "reason": "obsolete; folded into ai-coding/gamma",
+        })["content"][0]["text"])
+        check("tk12 whole-unit retract commits, gate ok",
+              rw.get("ok") is True and rw.get("intent") == "retract"
+              and rw.get("gate", {}).get("ok") is True, str(rw))
+        branch_files = g(["ls-tree", "-r", "--name-only", f"{rw['commit']}:dictionary/ai-coding/beta"],
+                         cwd=repo, check_ok=False).stdout.strip()
+        check("tk12 branch tree no longer has beta", branch_files == "", str(branch_files))
+        check("tk12 real removal deferred — base still has beta",
+              g(["cat-file", "-e", f"{base_sha}:dictionary/ai-coding/beta/sense.json"],
+                cwd=repo, check_ok=False).returncode == 0)
+        body = g(["show", "--no-patch", "--format=%B", rw["commit"]], cwd=repo).stdout
+        tr = propose.parse_trailers(body)
+        check("tk12 trailers carry retract intent + actor + parent-base",
+              tr == {"Zdict-Actor": "human:alice", "Zdict-Intent": "retract",
+                     "Zdict-Parent-Base": base_sha}, str(tr))
+        check("tk12 reason recorded in the commit body",
+              "Reason: obsolete; folded into ai-coding/gamma" in body, body)
+
+        # --- single-facet retract keeps the unit + drops the language from the manifest ---
+        rf = json.loads(tools.dispatch("propose_retract", {
+            "unit": "ai-coding/gamma", "facet": "en", "reason": "zh-only for now",
+        })["content"][0]["text"])
+        check("tk12 facet retract commits, gate ok",
+              rf.get("ok") is True and rf.get("intent") == "retract", str(rf))
+        gpath = "dictionary/ai-coding/gamma"
+        gdoc = json.loads(g(["show", f"{rf['commit']}:{gpath}/sense.json"], cwd=repo).stdout)
+        check("tk12 facet retract drops lang from langs + equivalents",
+              gdoc["langs"] == ["zh"] and gdoc.get("equivalents") == {"zh": "伽马"}, str(gdoc))
+        check("tk12 facet retract deletes only that facet file",
+              g(["cat-file", "-e", f"{rf['commit']}:{gpath}/en.md"], cwd=repo,
+                check_ok=False).returncode != 0
+              and g(["cat-file", "-e", f"{rf['commit']}:{gpath}/zh.md"],
+                    cwd=repo, check_ok=False).returncode == 0,
+              "en.md should be gone, zh.md kept")
+        check("tk12 facet retract leaves reviewed_by untouched",
+              gdoc["alignment"]["reviewed_by"] is None, str(gdoc["alignment"]))
+        check("tk12 gamma (facet-retracted) still registered on the branch",
+              g(["cat-file", "-e", f"{rf['commit']}:{gpath}/sense.json"],
+                cwd=repo, check_ok=False).returncode == 0)
+
+        # --- input refusals (bad_proposal_input), branch HEAD unmoved ---
+        head_before = g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip()
+        codes = [json.loads(tools.dispatch("propose_retract", a)["content"][0]["text"]).get("code")
+                 for a in (
+                     {"unit": "ai-coding/ghost", "reason": "r"},                 # unknown unit
+                     {"unit": "ai-coding/gamma", "facet": "en", "reason": "r"},   # facet already gone
+                     {"unit": "ai-coding/gamma", "reason": ""},                  # blank reason
+                 )]
+        check("tk12 refusals: unknown unit / absent facet / blank reason all bad_proposal_input",
+              codes == ["bad_proposal_input"] * 3, str(codes))
+        check("tk12 a refused retract never moves the branch HEAD",
+              g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip() == head_before,
+              "refused retract must not commit")
+
+        # --- removing the last facet must be refused (retract the whole unit instead) ---
+        last = json.loads(tools.dispatch("propose_retract", {
+            "unit": "ai-coding/gamma", "facet": "zh", "reason": "drop zh too",
+        })["content"][0]["text"])
+        check("tk12 retracting the last facet -> bad_proposal_input (whole-unit instead)",
+              last.get("ok") is False and last.get("code") == "bad_proposal_input", str(last))
+
+        # --- no base -> no_base ---
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("propose_retract",
+              {"unit": "ai-coding/alpha", "reason": "r"})["content"][0]["text"])
+        check("tk12 retract with no base -> no_base",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -1536,5 +1655,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate) + append gate + tk6 retract tombstone gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
 sys.exit(0)

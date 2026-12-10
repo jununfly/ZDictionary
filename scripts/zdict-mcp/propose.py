@@ -8,9 +8,10 @@ append-only (never overwriting another actor's). Provenance travels as git
     Zdict-Intent:      add | revise | deprecate | retract
     Zdict-Parent-Base: <base rev>
 
-tk10 builds the commit mechanism for the two content intents — ``add`` creates a
+tk10 builds the commit mechanism for the content intents — ``add`` creates a
 sense directory, ``revise`` rewrites facet files (full-file replacement, the
-Human-ratified granularity). It writes **only inside the actor's worktree** (tk2)
+Human-ratified granularity); ``deprecate`` (tk11) and ``retract`` (tk12) reuse the
+same one-commit-per-proposal mechanism. It writes **only inside the actor's worktree** (tk2)
 and commits **only onto the actor branch**; ``zdict/base`` and ``main`` are never
 touched. Since **tk13** the hard structural gate runs at append, before the commit
 lands (US #11/#12, Q13's first gate point): an input-level precheck rejects any
@@ -45,7 +46,7 @@ except ImportError:  # direct script run
     import worktree as wt  # type: ignore
 
 # The four proposal intents (ADR 0003 L39-40). add/revise landed in tk10, deprecate
-# in tk11 (dual-track, tk5 structure); retract is tk12.
+# in tk11 (dual-track, tk5 structure), retract in tk12 (tombstone delete, tk6 gate).
 INTENTS = ("add", "revise", "deprecate", "retract")
 
 # The trailer keys, in canonical order. Reader and writer share this list.
@@ -103,6 +104,8 @@ def _gate_precheck(files, worktree_dir=None):
     errs = []
     for rel, content in files.items():
         if not rel.endswith("/sense.json"):
+            continue
+        if content is None:  # retract tombstone deletes the manifest — nothing to precheck
             continue
         try:
             doc = json.loads(content)
@@ -292,6 +295,74 @@ def _compose_deprecate(wtp, unit, avoid, usage, reason, replacement):
     return unit, d, files
 
 
+# --- retract = tombstone delete (tk6 gate, tk12 mechanism) --------------------
+
+
+def _compose_retract(wtp, unit, facet, reason):
+    """Compose a retract (tombstone) proposal over the branch's CURRENT files.
+
+    A retract is a *branch-local delete* — the real removal lands only when the
+    maintainer merges (ADR 0003, tk6). Two shapes:
+
+    * whole unit (no ``facet``): delete ``sense.json`` and every facet ``.md`` —
+      the unit dir disappears from the branch tree; any surviving ``see_also`` into
+      it is tolerated by the append gate's ``extra_registered`` (tk6).
+    * a single ``facet``: delete that one ``<facet>.md`` and rewrite ``sense.json``
+      to drop the language from ``langs`` / ``equivalents`` (keeps the tree valid:
+      ``langs`` == facet files). Removing the last facet must instead be a whole-
+      unit retract (omit ``facet``) — a 0-facet sense is not a legal sense.
+
+    ``reason`` is required (a deletion must say why) but lives in the commit body,
+    not in the manifest — a whole-unit tombstone has no file left to carry it.
+    Inherited ``reviewed_by`` is never touched. A deletion is encoded as ``None``
+    content in the returned map; the caller unlinks those paths.
+    """
+    if not unit:
+        raise BadInput("propose_retract needs a 'unit' ('<domain>/<slug>')")
+    if not isinstance(reason, str) or not reason.strip():
+        raise BadInput("propose_retract needs a 'reason' (a deletion must justify itself)")
+    d = _unit_dir(unit)
+    unit_dir = Path(wtp) / d
+    sense_p = unit_dir / "sense.json"
+    if not unit_dir.is_dir() or not sense_p.is_file():
+        raise BadInput(
+            f"unit {unit!r} does not exist on the branch — retract targets existing senses"
+        )
+
+    if facet is None or facet == "":
+        mds = sorted(unit_dir.glob("*.md"))
+        if not mds:
+            raise BadInput(f"unit {unit!r} has no facet files to retract")
+        files = {f"{d}/sense.json": None}
+        for md in mds:
+            files[f"{d}/{md.name}"] = None
+        return unit, d, files
+
+    facet_md = unit_dir / f"{facet}.md"
+    if not facet_md.is_file():
+        raise BadInput(f"facet {facet!r} is not a file on the branch for unit {unit!r}")
+    try:
+        doc = json.loads(sense_p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise BadInput(f"{d}/sense.json is not valid JSON ({e})")
+    langs = doc.get("langs") or []
+    if facet not in langs:
+        raise BadInput(
+            f"facet {facet!r} is not declared in sense.langs {langs} of unit {unit!r}"
+        )
+    if len(langs) <= 1:
+        raise BadInput(
+            f"unit {unit!r} has only facet {facet!r} — retract the whole unit (omit 'facet') "
+            "rather than leaving a 0-facet sense"
+        )
+    doc["langs"] = [lg for lg in langs if lg != facet]
+    eq = doc.get("equivalents") or {}
+    eq.pop(facet, None)
+    doc["equivalents"] = eq
+    files = {f"{d}/sense.json": _dump_json(doc), f"{d}/{facet}.md": None}
+    return unit, d, files
+
+
 # --- commit ------------------------------------------------------------------
 
 
@@ -317,21 +388,22 @@ def _commit(worktree_dir, subject, trailers, stage_path):
 
 
 def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
-               avoid=None, usage=None, reason=None, replacement=None, repo_root=None):
+               avoid=None, usage=None, reason=None, replacement=None, facet=None,
+               repo_root=None):
     """Append one proposal commit to the actor branch; return a report.
 
     Resolves the actor binding from ``ZDICT_ACTOR`` (static injection, no session
     state) and ``parent_base`` from the current ``LocalDictBase``. Creates the
-    actor's worktree/branch off the base (tk2) if absent, writes the unit files
-    there, and commits ``add`` / ``revise`` / ``deprecate`` with the three trailers
-    (retract lands in tk12). Raises a ``ProposeError`` subclass on any precondition
-    failure — never a partial commit, and never touching ``zdict/base`` or ``main``.
+    actor's worktree/branch off the base (tk2) if absent, applies the unit's files
+    there, and commits the intent with the three trailers. ``retract`` (tk12) is a
+    branch-local tombstone delete (``facet?`` narrows it to one language); the real
+    removal lands only at maintainer merge (ADR 0003, gate seam tk6). Raises a
+    ``ProposeError`` subclass on any precondition failure — never a partial commit,
+    and never touching ``zdict/base`` or ``main``.
     """
     root = Path(repo_root) if repo_root is not None else runtime_repo_root()
     if intent not in INTENTS:
         raise BadInput(f"unknown intent {intent!r} (allowed: {INTENTS})")
-    if intent == "retract":
-        raise BadInput("intent 'retract' is not implemented yet (tk12)")
     try:
         binding = actor.resolve_binding(repo_root=root)
     except actor.ActorError as exc:
@@ -349,10 +421,12 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
         sid, stage_path, files = _compose_add(sense, facets)
     elif intent == "revise":
         sid, stage_path, files = _compose_revise(unit, changes)
-    else:
+    elif intent == "deprecate":
         sid, stage_path, files = _compose_deprecate(
             wtp, unit, avoid, usage, reason, replacement
         )
+    else:  # retract
+        sid, stage_path, files = _compose_retract(wtp, unit, facet, reason)
 
     # --- hard gate at append (tk13, US #11/#12): reject BEFORE anything lands ---
     _gate_precheck(files, wtp)  # reviewed_by is read-only for proposals (inherit OK)
@@ -360,6 +434,17 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
     written = []
     for rel, content in files.items():
         fp = wtp / rel
+        if content is None:  # retract: a branch-local delete (real removal at merge)
+            if fp.is_file():
+                fp.unlink()
+            written.append(f"-{rel}")
+            # A whole-unit tombstone must leave no empty directory behind: the checker
+            # reads a dir without a sense.json as "missing sense.json", not as "absent".
+            try:
+                fp.parent.rmdir()  # no-op while sibling facets remain (OSError)
+            except OSError:
+                pass
+            continue
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
         written.append(rel)
@@ -380,7 +465,10 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
         )
 
     trailers = format_trailers(binding.actor, intent, bref.sha)
-    sha = _commit(wtp, f"zdict({intent}): {sid}", trailers, stage_path)
+    subject = f"zdict({intent}): {sid}"
+    if intent == "retract" and reason and reason.strip():
+        subject += f"\n\nReason: {reason.strip()}"  # body above the trailer footer
+    sha = _commit(wtp, subject, trailers, stage_path)
 
     return {
         "ok": True,
