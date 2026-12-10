@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14/tk15/tk16 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14-tk17 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
 outcome level, *and* the MCP seams tk8/tk10/tk14-tk16 wired — ``sync_base``,
 ``propose_add``/``propose_revise``, and the read tools ``lookup``/``list_domain``/
-``scan``/``search_by_state`` — driven against
+``scan``/``search_by_state``/``review_diff`` — driven against
 ``ZDICT_REPO``=temp (+ ``ZDICT_ACTOR``) so the real git behavior is exercised
 without touching the caller's clone. (tk1/tk2 alone exposed no seam; that changed
 once handlers landed. ``open_pr`` etc. stay not_implemented until tk18.)
@@ -946,6 +946,121 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk16-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk17 — review_diff (per-unit union of local proposals + divergent/stale flags)
+# ===========================================================================
+def _rev_md(sid, lang, word, body):
+    return f"---\nsense: {sid}\nlang: {lang}\nword: {word}\nstatus: draft\n---\n{body}\n"
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk17-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        # real proposals via the dispatch->handler path, so commits carry trailers
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        tools.dispatch("propose_revise", {"unit": "ai-coding/token",
+                                          "changes": {"en": _rev_md("ai-coding/token", "en", "Token", "alice")}})
+        os.environ["ZDICT_ACTOR"] = "agent:claude"
+        tools.dispatch("propose_revise", {"unit": "ai-coding/token",
+                                          "changes": {"zh": _rev_md("ai-coding/token", "zh", "词元", "claude")}})
+        os.environ["ZDICT_ACTOR"] = "human:bob"
+        tools.dispatch("propose_revise", {"unit": "ai-coding/gloss",
+                                          "changes": {"en": _rev_md("ai-coding/gloss", "en", "Gloss", "bob")}})
+
+        # advance base by moving gloss upstream -> bob goes stale; token untouched
+        g(["checkout", "-q", "main"], cwd=repo)
+        (repo / "dictionary" / "ai-coding" / "gloss" / "zh.md").write_text("upstream gloss zh\n")
+        g(["add", "-A"], cwd=repo)
+        g(["commit", "-q", "-m", "upstream gloss move"], cwd=repo)
+        g(["push", "-q", "origin", "main"], cwd=repo)
+        g(["branch", "-f", base.BASE_REF_NAME, "main"], cwd=repo)
+
+        os.environ.pop("ZDICT_ACTOR", None)  # review_diff is a read: no actor needed
+        rv = read.do_review_diff(repo_root=repo)
+        by = {u["unit"]: u for u in rv["units"]}
+        check("review_diff unions every unit with a local proposal",
+              rv["ok"] is True and set(by) == {"ai-coding/token", "ai-coding/gloss"}, str(set(by)))
+
+        tok = by["ai-coding/token"]
+        check("review_diff token: divergent with both branches",
+              tok["divergent"] is True
+              and tok["divergent_branches"] == ["zdict/agent/claude", "zdict/human/alice"],
+              str(tok["divergent_branches"]))
+        check("review_diff token not stale (token did not move upstream)",
+              tok["stale"] is False and tok["stale_branches"] == [], str(tok["stale_branches"]))
+        check("review_diff token has both proposals with actor+intent",
+              {(p["actor"], p["intent"]) for p in tok["proposals"]}
+              == {("human:alice", "revise"), ("agent:claude", "revise")}, str(tok["proposals"]))
+        check("review_diff proposal carries commit + parent_base",
+              all(p.get("commit") and p.get("parent_base") for p in tok["proposals"]), str(tok["proposals"]))
+        files_by_actor = {p["actor"]: p["changed_files"] for p in tok["proposals"]}
+        check("review_diff changed_files = that branch's unit delta vs base",
+              files_by_actor.get("human:alice") == ["dictionary/ai-coding/token/en.md"]
+              and files_by_actor.get("agent:claude") == ["dictionary/ai-coding/token/zh.md"],
+              str(files_by_actor))
+
+        gl = by["ai-coding/gloss"]
+        check("review_diff gloss: single proposer -> not divergent",
+              gl["divergent"] is False and len(gl["proposals"]) == 1, str(gl))
+        check("review_diff gloss: bob is stale (gloss moved upstream)",
+              gl["stale"] is True and gl["stale_branches"] == ["zdict/human/bob"], str(gl["stale_branches"]))
+
+        # --- actor filter: my proposals only, but conflict markers stay global ---
+        rv_a = read.do_review_diff(actor="human:alice", repo_root=repo)
+        by_a = {u["unit"]: u for u in rv_a["units"]}
+        check("review_diff actor=alice drops bob-only gloss",
+              set(by_a) == {"ai-coding/token"}, str(set(by_a)))
+        check("review_diff actor=alice keeps only her proposal",
+              [p["actor"] for p in by_a["ai-coding/token"]["proposals"]] == ["human:alice"],
+              str(by_a["ai-coding/token"]["proposals"]))
+        check("review_diff actor filter keeps GLOBAL divergent_branches",
+              by_a["ai-coding/token"]["divergent_branches"]
+              == ["zdict/agent/claude", "zdict/human/alice"], str(by_a["ai-coding/token"]["divergent_branches"]))
+
+        # --- MCP seam (read tool, unbound) ---
+        s = server.handle_message(
+            {"jsonrpc": "2.0", "id": 70, "method": "tools/call",
+             "params": {"name": "review_diff", "arguments": {}}}, None)
+        sp = json.loads(s["result"]["content"][0]["text"])
+        check("seam review_diff unbound -> isError False, 2 units",
+              s["result"].get("isError") is False and sp["ok"] is True and sp["count"] == 2, str(sp))
+
+        # --- no base -> no_base ---
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("review_diff", {})["content"][0]["text"])
+        check("review_diff with no base -> no_base",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -955,5 +1070,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14/tk15/tk16 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state) selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14-tk17 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state/review_diff) selftest passed.")
 sys.exit(0)

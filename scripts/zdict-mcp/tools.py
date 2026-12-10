@@ -271,12 +271,27 @@ def _handle_search_by_state(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_review_diff(arguments):
+    """review_diff tool (tk17, US #17-18): per-unit union of local proposals + flags.
+
+    Read tool (Agent-callable, Q15) — no actor binding required; ``actor`` is an
+    optional *filter* on the proposals, not a binding. Missing base -> no_base.
+    """
+    read = _lazy_read()
+    try:
+        res = read.do_review_diff(actor=arguments.get("actor"))
+    except read.LookupError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
 IMPLEMENTED_HANDLERS = {
     "lookup": _handle_lookup,
     "list_domain": _handle_list_domain,
     "scan": _handle_scan,
     "search_by_state": _handle_search_by_state,
+    "review_diff": _handle_review_diff,
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,

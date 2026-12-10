@@ -425,3 +425,82 @@ def do_search_by_state(state, repo_root=None):
         "count": len(results),
         "results": results,
     }
+
+
+# --- review_diff (tk17, US #17/#18: the folded-disagreement view) ------------
+
+
+def _merge_base(root, branch, base_sha):
+    proc = run_git(["merge-base", branch, base_sha], cwd=root)
+    return proc.stdout.strip() or None
+
+
+def _changed_files(root, mb, branch, unit_path):
+    """Files ``branch`` changed on ``unit_path`` since its merge-base with the base
+    (the unit's own proposal delta vs consensus — the structural "base-vs-proposal
+    change"; full text diff is rendered by ``open_pr`` in tk18, not here)."""
+    proc = run_git(
+        ["diff", "--name-only", f"{mb}..{branch}", "--", unit_path], cwd=root
+    )
+    return sorted(ln.strip() for ln in proc.stdout.splitlines() if ln.strip())
+
+
+def do_review_diff(actor=None, repo_root=None):
+    """Per-unit union of every local actor branch's proposals over the base, with
+    divergent/stale markers (spec US #17-18, design L163) — the view that surfaces
+    the disagreement the shared base hides.
+
+    Only units with a local proposal appear (``pending_units``). Each proposal
+    carries ``{branch, actor, intent, commit, parent_base, count, changed_files}``.
+    ``actor`` narrows the *proposals* list to that author, but the unit's
+    ``divergent_branches`` / ``stale_branches`` stay **global** — you still see who
+    else conflicts with you. Reads git only; nothing stored; missing base -> no_base.
+    """
+    root = Path(repo_root) if repo_root is not None else runtime_repo_root()
+    try:
+        bref = base.resolve_base(root)
+    except base.BaseAbsentError as exc:
+        raise NoBase(f"LocalDictBase not set — run sync_base first ({exc})")
+
+    div = {d["unit"]: d["branches"] for d in flags.compute_divergent(root, bref.sha)}
+    stale_u = {}
+    for s in flags.compute_stale(root, bref.sha):
+        for unit in s["units"]:
+            stale_u.setdefault(unit, set()).add(s["branch"])
+
+    mb_cache = {}
+
+    def mb_of(branch):
+        if branch not in mb_cache:
+            mb_cache[branch] = _merge_base(root, branch, bref.sha)
+        return mb_cache[branch]
+
+    units = []
+    for entry in flags.pending_units(root, bref.sha):
+        unit_path = entry["unit"]  # dictionary/<domain>/<slug>
+        sid = _clean_unit(unit_path)
+        proposals = pending_for_unit(root, bref.sha, sid)
+        if actor:
+            proposals = [p for p in proposals if p.get("actor") == actor or p.get("branch") == actor]
+        if not proposals:
+            continue
+        for p in proposals:
+            mb = mb_of(p["branch"])
+            p["changed_files"] = _changed_files(root, mb, p["branch"], unit_path) if mb else []
+        units.append(
+            {
+                "unit": sid,
+                "divergent": unit_path in div,
+                "divergent_branches": div.get(unit_path, []),
+                "stale": unit_path in stale_u,
+                "stale_branches": sorted(stale_u.get(unit_path, [])),
+                "proposals": proposals,
+            }
+        )
+    return {
+        "ok": True,
+        "actor": actor,
+        "base_sha": bref.sha,
+        "count": len(units),
+        "units": units,
+    }

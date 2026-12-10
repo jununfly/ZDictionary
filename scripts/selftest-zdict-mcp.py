@@ -84,6 +84,7 @@ check("lookup is implemented (tk14)", "lookup" in tools.IMPLEMENTED_HANDLERS)
 check("list_domain is implemented (tk15)", "list_domain" in tools.IMPLEMENTED_HANDLERS)
 check("scan is implemented (tk15)", "scan" in tools.IMPLEMENTED_HANDLERS)
 check("search_by_state is implemented (tk16)", "search_by_state" in tools.IMPLEMENTED_HANDLERS)
+check("review_diff is implemented (tk17)", "review_diff" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})
@@ -247,13 +248,24 @@ if _saved_repo is None:
 else:
     os.environ["ZDICT_REPO"] = _saved_repo
 # unbound + a read tool must NOT be rejected for a missing actor (read is
-# first-class, Q1). Uses review_diff — still a stub — so no git runs; the real
-# lookup handler is exercised over ZDICT_REPO=temp in selftest-zdict-worktree.py.
+# first-class, Q1). Every read tool is now real, so ZDICT_REPO is pointed at an
+# empty temp dir — there is no zdict/base there, so the handler fails at no_base,
+# never at actor_not_bound. That proves the server write gate never touches reads,
+# with zero git side effects (the empty dir is not even a repo).
+_saved_repo = os.environ.get("ZDICT_REPO")
+_empty = tempfile.mkdtemp(prefix="zdict-rd-")
+os.environ["ZDICT_REPO"] = _empty
 rc = server.handle_message({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
                             "params": {"name": "review_diff", "arguments": {}}}, unbound)
-check("unbound + read -> not actor-blocked (reaches the handler)",
-      tools.NOT_IMPLEMENTED_CODE in rc["result"]["content"][0]["text"]
-      and server.ACTOR_NOT_BOUND_CODE not in rc["result"]["content"][0]["text"], str(rc))
+shutil.rmtree(_empty, ignore_errors=True)
+if _saved_repo is None:
+    os.environ.pop("ZDICT_REPO", None)
+else:
+    os.environ["ZDICT_REPO"] = _saved_repo
+check("unbound + read -> reaches handler (no_base), never actor-blocked",
+      tools.NOT_IMPLEMENTED_CODE not in rc["result"]["content"][0]["text"]
+      and server.ACTOR_NOT_BOUND_CODE not in rc["result"]["content"][0]["text"]
+      and "no_base" in rc["result"]["content"][0]["text"], str(rc))
 
 # 17. resolve_startup_binding reads the env (static injection point).
 _saved = os.environ.get("ZDICT_ACTOR")
