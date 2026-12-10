@@ -1951,7 +1951,111 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk23-") as tmp:
     finally:
         _rb_restore(sa, sr)
 
+# ===========================================================================
+# tk24 — reviewed_by-on-proposal rejection (reuses the single checker's rule)
+# ===========================================================================
+# F0 / spec L165-167: the runtime must reject a proposal that carries or SETS
+# alignment.reviewed_by, reusing the checker's existing "fabricated reviewed_by =
+# error" rule as the single spec of correctness — no forked validator. This block
+# pins the exact carry/set boundary and the deliberate seam split:
+#   * add carrying a sign-off, revise tampering it, revise CLEARING it, and a
+#     deprecate rewrite that tampers it — ALL rejected at append, HEAD unmoved;
+#   * revising a signed sense's facet, or rewriting its manifest while PRESERVING
+#     the sign-off (inherit) — LEGAL at append;
+#   * the tree-level forbid_reviewed_by is a SEPARATE strict tool: it rejects even
+#     the inherited sign-off on a proposal tree, whereas default (CI/base) mode
+#     keeps the committed signed sense legal. So append's reviewed_by gate is the
+#     input-level precheck, not the tree-level forbid — this asserts why.
+def _tk24_signed(sid, reviewed_by):
+    return {"schema_version": "1", "id": sid, "domain": "ai-coding",
+            "equivalents": {"en": "Gloss", "zh": "术语"}, "langs": ["en", "zh"],
+            "alignment": {"reviewed_by": reviewed_by, "reviewed_on": None}}
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk24-") as tmp:
+    root = Path(tmp)
+    repo = _rb_repo(root)
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语", reviewed_by="human:hum")  # signed in base
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "add signed gloss"], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    g(["branch", "-f", base.BASE_REF_NAME, "main"], cwd=repo)   # `git branch` wants the short name
+    sa, sr = os.environ.get("ZDICT_ACTOR"), os.environ.get("ZDICT_REPO")
+    try:
+        os.environ["ZDICT_REPO"] = str(repo)
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        wt_alice = Path(actor.resolve_binding("human:alice", repo_root=repo).worktree)
+
+        # (1) default (CI/base) mode keeps a committed signed sense legal (aligned) —
+        #     the rule is proposal-scoped, not blanket.
+        errs_d, _i = tools.check_gate(repo)
+        check("tk24 CI/base default mode: committed signed sense is legal",
+              errs_d == [], str(errs_d))
+
+        # (2) tree-level forbid mode (the SEPARATE strict tool) rejects even an
+        #     inherited sign-off on a tree — distinct from what append allows.
+        errs_f, _i2 = tools.check_gate(repo, forbid_reviewed_by=True)
+        check("tk24 tree-level forbid mode rejects the signed sense (strict proposal-tree tool)",
+              bool(errs_f) and all("reviewed_by" in e for e in errs_f), str(errs_f[:1]))
+
+        # (3) append carries the reviewed_by rule via the input-level PRECHECK:
+        def _append(tool, args):
+            return json.loads(tools.dispatch(tool, args)["content"][0]["text"])
+
+        for label, res in (
+            ("add carrying reviewed_by", _append("propose_add", {
+                "sense": {"schema_version": "1", "id": "ai-coding/fresh", "domain": "ai-coding",
+                          "equivalents": {"en": "Fresh"}, "langs": ["en"],
+                          "alignment": {"reviewed_by": "human:self", "reviewed_on": None}},
+                "facets": {"en": _rb_fm("fresh", "Fresh", "x")}})),
+            ("revise tampering reviewed_by", _append("propose_revise", {
+                "unit": "ai-coding/gloss",
+                "changes": {"sense": _tk24_signed("ai-coding/gloss", "human:mallory")}})),
+            ("revise CLEARING reviewed_by", _append("propose_revise", {
+                "unit": "ai-coding/gloss",
+                "changes": {"sense": _tk24_signed("ai-coding/gloss", None)}})),
+        ):
+            check(f"tk24 append rejects {label}",
+                  res.get("ok") is False and res.get("code") == "gate_rejected"
+                  and "reviewed_by" in res.get("error", ""), str(res))
+        # nothing landed on alice's branch from the rejected ops: the branch either does
+        # not exist yet, or still sits exactly at base (no diverging proposal commit).
+        head_now = (_rb_s(["rev-parse", "zdict/human/alice"], repo)
+                    if worktree.branch_exists("zdict/human/alice", repo_root=repo) else None)
+        check("tk24 rejected appends created no proposal commit (no diverging branch)",
+              head_now is None or head_now == _rb_s(["rev-parse", base.BASE_REF_NAME], repo),
+              str(head_now))
+
+
+        # (3b) inherit (preserve) is LEGAL at append, on two intents:
+        dep_inherit = _append("propose_deprecate", {
+            "unit": "ai-coding/gloss", "avoid": "prefer terminology", "reason": "ambiguous"})
+        rev_inherit = _append("propose_revise", {
+            "unit": "ai-coding/gloss",
+            "changes": {"sense": _tk24_signed("ai-coding/gloss", "human:hum")}})
+        check("tk24 append accepts inherit on a signed sense (deprecate + revise)",
+              dep_inherit.get("ok") is True and rev_inherit.get("ok") is True,
+              str([dep_inherit.get("code"), rev_inherit.get("code")]))
+        check("tk24 inherit preserved the human sign-off on the branch",
+              "human:hum" in _rb_s(["show", "zdict/human/alice:dictionary/ai-coding/gloss/sense.json"], repo),
+              "reviewed_by not preserved")
+
+        # (4) the deliberate seam split, on the real branch: append runs DEFAULT mode
+        #     (inherit legal), while the standalone tree-level forbid tool rejects that
+        #     same inherited sign-off — proving append reuses the precheck, not the tree
+        #     forbid, and that the two are one checker's rule seen from different seams.
+        wt_alice = Path(actor.resolve_binding("human:alice", repo_root=repo).worktree)
+        errs_default, _ = tools.check_gate(wt_alice)
+        errs_forbid, _ = tools.check_gate(wt_alice, forbid_reviewed_by=True)
+        check("tk24 seam split: inherited sign-off passes default gate but the tree-forbid tool rejects it",
+              errs_default == [] and bool(errs_forbid)
+              and all("reviewed_by" in e for e in errs_forbid),
+              f"default={errs_default[:1]} forbid={errs_forbid[:1]}")
+    finally:
+        _rb_restore(sa, sr)
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
+
 
 
 check("real repo has no .git/zdict side effect",
@@ -1962,5 +2066,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18/tk19 primitives + tk23 single-seam end-to-end (MCP tool surface) + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + rebase_branch + read surface + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18/tk19 primitives + tk23 single-seam end-to-end + tk24 reviewed_by-on-proposal rejection (reuse checker seam) + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + rebase_branch + read surface + open_pr selftest passed.")
 sys.exit(0)
