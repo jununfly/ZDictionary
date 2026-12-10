@@ -86,6 +86,7 @@ check("scan is implemented (tk15)", "scan" in tools.IMPLEMENTED_HANDLERS)
 check("search_by_state is implemented (tk16)", "search_by_state" in tools.IMPLEMENTED_HANDLERS)
 check("review_diff is implemented (tk17)", "review_diff" in tools.IMPLEMENTED_HANDLERS)
 check("open_pr is implemented (tk18)", "open_pr" in tools.IMPLEMENTED_HANDLERS)
+check("propose_deprecate is implemented (tk11)", "propose_deprecate" in tools.IMPLEMENTED_HANDLERS)
 for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
     res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                  "params": {"name": name, "arguments": {}}})
@@ -241,11 +242,12 @@ wb = server.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
                             "params": {"name": "propose_add", "arguments": {}}}, unbound)
 check("unbound + write -> actor_not_bound", wb["result"].get("isError") is True
       and server.ACTOR_NOT_BOUND_CODE in wb["result"]["content"][0]["text"], str(wb))
-# bound + a *still-stubbed* write tool -> not_implemented (propose_add/revise and
-# open_pr are now real and must not be driven here — they run git against
-# ZDICT_REPO, which is only pointed at a temp fixture in selftest-zdict-worktree.py).
+# bound + a *still-stubbed* write tool -> not_implemented (propose_add/revise/
+# deprecate and open_pr are now real and must not be driven here — they run git
+# against ZDICT_REPO, which is only pointed at a temp fixture in
+# selftest-zdict-worktree.py).
 wc = server.handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
-                            "params": {"name": "propose_deprecate", "arguments": {}}}, bound)
+                            "params": {"name": "propose_retract", "arguments": {}}}, bound)
 check("bound + write (stubbed tool) -> not_implemented", wc["result"].get("isError") is True
       and tools.NOT_IMPLEMENTED_CODE in wc["result"]["content"][0]["text"], str(wc))
 # bound + a *real* write tool, but no ZDICT_ACTOR env -> the handler's own actor
@@ -304,12 +306,12 @@ else:
     os.environ["ZDICT_ACTOR"] = _saved
 
 # 18. subprocess with ZDICT_ACTOR injected (per-actor startup config). A *stubbed*
-# write tool (propose_deprecate) is used so this transport test never runs git;
+# write tool (propose_retract) is used so this transport test never runs git;
 # the real handlers are exercised over ZDICT_REPO=temp in selftest-zdict-worktree.py.
 bound_lines = "\n".join([
     json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
     json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {"name": "propose_deprecate", "arguments": {}}}),
+                "params": {"name": "propose_retract", "arguments": {}}}),
 ]) + "\n"
 p2 = subprocess.run([sys.executable, str(PKG_DIR / "server.py")], input=bound_lines,
                     capture_output=True, text=True, timeout=30,

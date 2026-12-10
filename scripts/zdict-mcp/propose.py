@@ -27,6 +27,8 @@ codec, no drift.
 from __future__ import annotations
 
 import json
+import re
+from datetime import date
 from pathlib import Path
 
 try:  # package import
@@ -40,8 +42,8 @@ except ImportError:  # direct script run
     import base  # type: ignore
     import worktree as wt  # type: ignore
 
-# The four proposal intents (ADR 0003 L39-40). tk10 implements add + revise;
-# deprecate is tk11, retract is tk12.
+# The four proposal intents (ADR 0003 L39-40). add/revise landed in tk10, deprecate
+# in tk11 (dual-track, tk5 structure); retract is tk12.
 INTENTS = ("add", "revise", "deprecate", "retract")
 
 # The trailer keys, in canonical order. Reader and writer share this list.
@@ -84,16 +86,17 @@ class GateRejected(ProposeError):
 # --- append gate (tk13 — hard, before the commit lands) ----------------------
 
 
-def _gate_precheck(files):
+def _gate_precheck(files, worktree_dir=None):
     """Input-level gate, before anything touches the worktree.
 
-    A ``sense.json`` **this proposal writes** must not carry a ``reviewed_by``
-    (strict on what the proposal itself writes). Inherited signed senses already
-    in the branch tree are NOT the proposal's doing and stay legal — that is the
-    tk13 ratified combination semantics: full-tree structural check (default mode)
-    + reviewed_by rejection scoped to what this proposal writes. Spec L131-133
-    "carrying or setting" is exactly this: the proposal carries = the proposal
-    writes it.
+    ``alignment.reviewed_by`` is a **read-only field for proposals** (tk13, refined
+    by tk11): a proposal must neither carry it (an ``add`` with a sign-off) nor set,
+    change, or clear it. Writing a ``sense.json`` whose ``reviewed_by`` **equals the
+    branch's current value** is inheriting, not carrying/setting — spec L131-133
+    bans "carrying or setting", and deprecating a signed sense (ADR L73 "keeps the
+    files") legitimately rewrites the manifest while preserving the human sign-off.
+    Comparison is against the worktree's on-branch version (the proposal's real
+    parent), so a fresh/absent manifest counts as ``None``.
     """
     errs = []
     for rel, content in files.items():
@@ -103,11 +106,20 @@ def _gate_precheck(files):
             doc = json.loads(content)
         except json.JSONDecodeError:
             continue  # malformed JSON is the full-tree gate's verdict, not here
-        rb = (doc.get("alignment") or {}).get("reviewed_by")
-        if rb:
+        new_rb = (doc.get("alignment") or {}).get("reviewed_by")
+        old_rb = None
+        if worktree_dir is not None:
+            old_p = Path(worktree_dir) / rel
+            if old_p.is_file():
+                try:
+                    old_rb = (json.loads(old_p.read_text(encoding="utf-8")).get("alignment") or {}).get("reviewed_by")
+                except json.JSONDecodeError:
+                    pass  # the branch copy is broken anyway; full-tree gate judges it
+        if new_rb != old_rb:
             errs.append(
-                f"{rel}: proposal carries alignment.reviewed_by — reviewed_by is "
-                "human-only; a proposal must never carry or set it (ADR 0002)"
+                f"{rel}: proposal changes alignment.reviewed_by "
+                f"({old_rb!r} -> {new_rb!r}) — the sign-off is human-only; "
+                "a proposal must leave it exactly as it is (ADR 0002)"
             )
     if errs:
         raise GateRejected(
@@ -205,6 +217,79 @@ def _compose_revise(unit, changes):
     return unit, d, files
 
 
+# --- deprecate = dual-track edit (tk5 structure, tk11 mechanism) --------------
+
+_SECTION_RES = {}
+
+
+def _set_section(text, name, body):
+    """Replace the ``**Name:**`` body-section of a facet, or append one at the end.
+
+    Same tolerant shape the checker's marker regexes recognize; a rewrite replaces
+    the whole section, so repeated deprecations UPDATE the guidance instead of
+    stacking duplicates.
+    """
+    pat = _SECTION_RES.get(name)
+    if pat is None:
+        pat = re.compile(
+            rf"^[ \t]*\*?\*?{name}:?\*?\*?.*?(?:\n[ \t]*\n|\Z)",
+            re.IGNORECASE | re.MULTILINE | re.DOTALL,
+        )
+        _SECTION_RES[name] = pat
+    block = f"**{name}:** {body.strip()}\n"
+    if pat.search(text):
+        return pat.sub(lambda _m: block + "\n", text, count=1).rstrip("\n") + "\n"
+    return text.rstrip("\n") + "\n\n" + block
+
+
+def _compose_deprecate(wtp, unit, avoid, usage, reason, replacement):
+    """Compose the dual-track deprecate edit over the branch's CURRENT files.
+
+    sense.json gains ``deprecated`` (machine signal; ``since`` = proposal date);
+    every facet gains/updates its ``**Avoid:**`` section (human guidance — required,
+    because the checker forbids a deprecated sense without it in any facet);
+    ``usage`` is optional guidance text. Front matter and everything else stay
+    byte-identical — and the inherited ``reviewed_by`` is deliberately untouched.
+    """
+    if not unit:
+        raise BadInput("propose_deprecate needs a 'unit' ('<domain>/<slug>')")
+    if not isinstance(avoid, str) or not avoid.strip():
+        raise BadInput("propose_deprecate needs an 'avoid' guidance text")
+    if not isinstance(reason, str) or not reason.strip():
+        raise BadInput("propose_deprecate needs a 'reason' (the schema requires it non-empty)")
+    d = _unit_dir(unit)
+    sense_p = Path(wtp) / d / "sense.json"
+    if not sense_p.is_file():
+        raise BadInput(
+            f"unit {unit!r} does not exist on the branch — deprecate targets existing senses"
+        )
+    try:
+        doc = json.loads(sense_p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise BadInput(f"{d}/sense.json is not valid JSON ({e})")
+    doc["deprecated"] = {
+        "since": date.today().isoformat(),
+        "replacement": (
+            replacement.strip()
+            if isinstance(replacement, str) and replacement.strip()
+            else None
+        ),
+        "reason": reason.strip(),
+    }
+    files = {f"{d}/sense.json": _dump_json(doc)}
+    mds = sorted(Path(wtp, d).glob("*.md"))
+    if not mds:
+        raise BadInput(f"unit {unit!r} has no facet files to attach Avoid guidance to")
+    for md in mds:
+        text = md.read_text(encoding="utf-8")
+        new = _set_section(text, "Avoid", avoid)
+        if isinstance(usage, str) and usage.strip():
+            new = _set_section(new, "Usage", usage)
+        if new != text:
+            files[f"{d}/{md.name}"] = new
+    return unit, d, files
+
+
 # --- commit ------------------------------------------------------------------
 
 
@@ -229,24 +314,22 @@ def _commit(worktree_dir, subject, trailers, stage_path):
 # --- entry points ------------------------------------------------------------
 
 
-def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None, repo_root=None):
+def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None,
+               avoid=None, usage=None, reason=None, replacement=None, repo_root=None):
     """Append one proposal commit to the actor branch; return a report.
 
     Resolves the actor binding from ``ZDICT_ACTOR`` (static injection, no session
     state) and ``parent_base`` from the current ``LocalDictBase``. Creates the
     actor's worktree/branch off the base (tk2) if absent, writes the unit files
-    there, and commits ``add`` / ``revise`` with the three trailers. Raises a
-    ``ProposeError`` subclass on any precondition failure — never a partial
-    commit, and never touching ``zdict/base`` or ``main``.
+    there, and commits ``add`` / ``revise`` / ``deprecate`` with the three trailers
+    (retract lands in tk12). Raises a ``ProposeError`` subclass on any precondition
+    failure — never a partial commit, and never touching ``zdict/base`` or ``main``.
     """
     root = Path(repo_root) if repo_root is not None else runtime_repo_root()
     if intent not in INTENTS:
         raise BadInput(f"unknown intent {intent!r} (allowed: {INTENTS})")
-    if intent not in ("add", "revise"):
-        raise BadInput(
-            f"intent {intent!r} is not implemented in tk10 "
-            "(deprecate=tk11, retract=tk12)"
-        )
+    if intent == "retract":
+        raise BadInput("intent 'retract' is not implemented yet (tk12)")
     try:
         binding = actor.resolve_binding(repo_root=root)
     except actor.ActorError as exc:
@@ -262,11 +345,15 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None, repo
 
     if intent == "add":
         sid, stage_path, files = _compose_add(sense, facets)
-    else:
+    elif intent == "revise":
         sid, stage_path, files = _compose_revise(unit, changes)
+    else:
+        sid, stage_path, files = _compose_deprecate(
+            wtp, unit, avoid, usage, reason, replacement
+        )
 
     # --- hard gate at append (tk13, US #11/#12): reject BEFORE anything lands ---
-    _gate_precheck(files)  # what this proposal writes carries no reviewed_by
+    _gate_precheck(files, wtp)  # reviewed_by is read-only for proposals (inherit OK)
 
     written = []
     for rel, content in files.items():

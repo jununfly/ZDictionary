@@ -54,7 +54,11 @@ clone. Everything that holds state stays in git.
   **structural gate**. The gate validates structure **only** — it never derives or
   requires `aligned`, and **never writes `reviewed_by`**. A proposal that tries to
   carry `reviewed_by` is rejected (reusing the checker's existing
-  "fabricated reviewed_by = error" rule).
+  "fabricated reviewed_by = error" rule). (Clarified at tk11: the field is
+  **read-only** for proposals — rewriting a manifest that preserves the branch's
+  existing value unchanged is inheriting, not carrying; adding, changing, or
+  clearing `reviewed_by` is what is rejected. This is what lets a proposal
+  deprecate an already-signed sense.)
 - **Read is first-class.** A lookup returns the `LocalDictBase` content for a
   sense **plus** any pending proposals on that unit, each tagged with actor,
   intent, and flags. Reads carry provenance and state; a `pending` proposal is

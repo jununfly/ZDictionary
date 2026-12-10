@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14-tk18 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from datetime import date
 from pathlib import Path
 
 PKG_DIR = Path(__file__).resolve().parent / "zdict-mcp"
@@ -1275,8 +1276,9 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk13-") as tmp:
               signed_facet.get("ok") is True and signed_facet.get("gate", {}).get("ok") is True,
               str(signed_facet))
 
-        # --- but rewriting that signed sense.json WITH its sign-off is rejected ---
-        carry = json.loads(tools.dispatch("propose_revise", {
+        # --- rewriting that signed sense.json while PRESERVING the sign-off is legal
+        #     (tk11 refinement: reviewed_by is read-only for proposals — inherit OK) ---
+        keep = json.loads(tools.dispatch("propose_revise", {
             "unit": "ai-coding/gloss",
             "changes": {"sense": {"schema_version": "1", "id": "ai-coding/gloss",
                                   "domain": "ai-coding",
@@ -1284,8 +1286,145 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk13-") as tmp:
                                   "langs": ["en", "zh"],
                                   "alignment": {"reviewed_by": "human:m", "reviewed_on": "2026-12-10"}}},
         })["content"][0]["text"])
-        check("tk13 rewriting the signed manifest carries reviewed_by -> rejected",
-              carry.get("ok") is False and carry.get("code") == "gate_rejected", str(carry))
+        check("tk13/tk11 preserved sign-off on a rewritten manifest -> legal",
+              keep.get("ok") is True, str(keep))
+        # --- but TAMPERING it is rejected and the branch does not move ---
+        head_k = g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip()
+        tamper = json.loads(tools.dispatch("propose_revise", {
+            "unit": "ai-coding/gloss",
+            "changes": {"sense": {"schema_version": "1", "id": "ai-coding/gloss",
+                                  "domain": "ai-coding",
+                                  "equivalents": {"en": "Gloss", "zh": "术语表"},
+                                  "langs": ["en", "zh"],
+                                  "alignment": {"reviewed_by": "human:mallory", "reviewed_on": "2026-12-10"}}},
+        })["content"][0]["text"])
+        check("tk11 tampering the sign-off -> gate_rejected, HEAD unchanged",
+              tamper.get("ok") is False and tamper.get("code") == "gate_rejected"
+              and g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip() == head_k,
+              str(tamper))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
+# ===========================================================================
+# tk11 — propose_deprecate (dual-track: deprecated field + Avoid in every facet)
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk11-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:m")
+    _with_gate_layout(repo)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        wtp = repo / ".git" / "zdict" / "worktrees" / "human-alice"
+
+        dep = json.loads(tools.dispatch("propose_deprecate", {
+            "unit": "ai-coding/token",
+            "avoid": "use 'vector id' for the numeric sense",
+            "reason": "collides with embedding-vector usage",
+            "replacement": "ai-coding/token-alt",
+        })["content"][0]["text"])
+        check("tk11 deprecate commits, gate ok",
+              dep.get("ok") is True and dep.get("intent") == "deprecate"
+              and dep.get("gate", {}).get("ok") is True, str(dep))
+        sdoc = json.loads((wtp / "dictionary" / "ai-coding" / "token" / "sense.json").read_text())
+        check("tk11 sense.json gained deprecated{since,replacement,reason}",
+              sdoc.get("deprecated", {}).get("reason") == "collides with embedding-vector usage"
+              and sdoc["deprecated"].get("replacement") == "ai-coding/token-alt"
+              and sdoc["deprecated"].get("since") == date.today().isoformat(),
+              str(sdoc.get("deprecated")))
+        check("tk11 null sign-off untouched", sdoc["alignment"]["reviewed_by"] is None)
+        for lg in ("en", "zh"):
+            txt = (wtp / "dictionary" / "ai-coding" / "token" / f"{lg}.md").read_text()
+            check(f"tk11 facet {lg} carries exactly one Avoid section",
+                  txt.lower().count("avoid:") == 1 and "vector id" in txt, txt)
+        tr = propose.parse_trailers(
+            g(["show", "--no-patch", "--format=%B", dep["commit"]], cwd=repo).stdout)
+        check("tk11 trailer intent=deprecate with actor + parent-base",
+              tr.get("Zdict-Intent") == "deprecate" and tr.get("Zdict-Actor") == "human:alice"
+              and tr.get("Zdict-Parent-Base") == base_sha, str(tr))
+        check("tk11 proposal lands on the BRANCH only (base sense.json unchanged)",
+              json.loads(g(["show", f"{base_sha}:dictionary/ai-coding/token/sense.json"],
+                           cwd=repo).stdout).get("deprecated") is None)
+
+        # second deprecate UPDATES the guidance, never stacks
+        dep2 = json.loads(tools.dispatch("propose_deprecate", {
+            "unit": "ai-coding/token", "avoid": "now say 'vector id'",
+            "reason": "second thought"})["content"][0]["text"])
+        txt2 = (wtp / "dictionary" / "ai-coding" / "token" / "en.md").read_text()
+        check("tk11 re-deprecate replaces (not stacks) the Avoid section",
+              dep2.get("ok") is True and txt2.lower().count("avoid:") == 1
+              and "vector id" in txt2 and "use 'vector id'" not in txt2, txt2)
+
+        # deprecating a SIGNED sense: inherited sign-off preserved (tk11 refinement)
+        deps = json.loads(tools.dispatch("propose_deprecate", {
+            "unit": "ai-coding/gloss", "avoid": "prefer 'terminology'",
+            "reason": "ambiguous"})["content"][0]["text"])
+        gdoc = json.loads((wtp / "dictionary" / "ai-coding" / "gloss" / "sense.json").read_text())
+        check("tk11 deprecating a signed sense is legal (inherit != carry)",
+              deps.get("ok") is True, str(deps))
+        check("tk11 signed sense keeps its sign-off through the deprecate",
+              gdoc["alignment"]["reviewed_by"] == "human:m"
+              and gdoc["deprecated"]["reason"] == "ambiguous", str(gdoc["alignment"]))
+
+        # read side: review_diff shows the intent; lookup passes deprecated through
+        rv = read.do_review_diff(repo_root=repo)
+        intents = {u["unit"]: [p["intent"] for p in u["proposals"]] for u in rv["units"]}
+        check("tk11 review_diff surfaces deprecate intent",
+              intents.get("ai-coding/token") == ["deprecate"]
+              and intents.get("ai-coding/gloss") == ["deprecate"], str(intents))
+
+        # input refusals (bad_proposal_input on all three)
+        codes = [json.loads(tools.dispatch("propose_deprecate", a)["content"][0]["text"]).get("code")
+                 for a in ({"unit": "ai-coding/token", "reason": "r"},
+                           {"unit": "ai-coding/token", "avoid": "a"},
+                           {"unit": "ai-coding/ghost", "avoid": "a", "reason": "r"})]
+        check("tk11 refusals: missing avoid / missing reason / unknown unit",
+              codes == ["bad_proposal_input"] * 3, str(codes))
+
+        # gate still guards the ledger: a hand-broken deprecation (flag without
+        # guidance) fails the full-tree check — proof the tk5 rule protects #11
+        b2 = repo / ".git" / "zdict" / "worktrees" / "raw-b2"  # fresh branch off base
+        g(["branch", "zdict/human/raw", base.BASE_BRANCH_FULL], cwd=repo)
+        g(["worktree", "add", "-q", str(b2), "zdict/human/raw"], cwd=repo)
+        raw = b2 / "dictionary" / "ai-coding" / "token" / "sense.json"
+        rd = json.loads(raw.read_text())
+        rd["deprecated"] = {"since": "2026-12-10", "replacement": None, "reason": "no guidance"}
+        raw.write_text(json.dumps(rd))
+        raw_errs, _ = tools.check_gate(b2)
+        check("tk11+tk5: flag-without-Avoid tree fails the gate (both tracks required)",
+              any("Avoid" in e for e in raw_errs), str(raw_errs[:2]))
+        g(["worktree", "remove", "-f", str(b2)], cwd=repo, check_ok=False)
+
+        # no base -> no_base
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("propose_deprecate",
+            {"unit": "ai-coding/token", "avoid": "a", "reason": "r"})["content"][0]["text"])
+        check("tk11 deprecate with no base -> no_base",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
     finally:
         if _saved_actor is None:
             os.environ.pop("ZDICT_ACTOR", None)
@@ -1305,5 +1444,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14-tk18 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate) + append gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
 sys.exit(0)

@@ -228,6 +228,29 @@ def _handle_propose_revise(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_propose_deprecate(arguments):
+    """propose_deprecate tool (tk11): dual-track soft deprecation commit.
+
+    Writes sense.json's ``deprecated`` machine signal + **Avoid:** guidance into
+    every facet (tk5 structure), through the same hard append gate (tk13): the
+    inherited ``reviewed_by`` is left exactly as-is, so deprecating a SIGNED sense
+    is legal while any sign-off change is rejected before anything lands.
+    """
+    propose = _lazy_propose()
+    try:
+        res = propose.do_propose(
+            "deprecate",
+            unit=arguments.get("unit"),
+            avoid=arguments.get("avoid"),
+            usage=arguments.get("usage"),
+            reason=arguments.get("reason"),
+            replacement=arguments.get("replacement"),
+        )
+    except propose.ProposeError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 def _handle_lookup(arguments):
     """lookup tool (tk14): base content + pending proposals + flags for a word.
 
@@ -327,6 +350,7 @@ IMPLEMENTED_HANDLERS = {
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,
+    "propose_deprecate": _handle_propose_deprecate,
     "open_pr": _handle_open_pr,
 }
 
@@ -372,6 +396,7 @@ PROPOSE_DEPRECATE_SCHEMA = _schema(
         "avoid": {"type": "string"},
         "usage": {"type": "string"},
         "reason": {"type": "string"},
+        "replacement": {"type": "string"},
     },
     required=["unit"],
 )
