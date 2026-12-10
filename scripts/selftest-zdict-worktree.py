@@ -1821,7 +1821,138 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk19c-") as tmp:
     finally:
         _rb_restore(sa, sr)
 
+# ===========================================================================
+# tk23 — the single seam: a full lifecycle driven ONLY through the MCP tool surface
+# ===========================================================================
+# spec L157-164 ("one new seam, the ideal"): every externally observable behavior —
+# propose/append gating (legal + illegal reviewed_by), read base+pending with
+# provenance (pending != aligned), divergent/stale via review_diff, the retract
+# tombstone, sync_base advance + recompute, and an only-caller rebase — exercised
+# through ``server.handle_message`` (tools/call) against one throwaway repo seeded
+# with a base branch + per-actor worktrees. We assert on returned payloads and
+# git-visible refs/commits only, never internal calls.
+def _seam_call(name, args, binding):
+    r = server.handle_message({"jsonrpc": "2.0", "id": 0, "method": "tools/call",
+                               "params": {"name": name, "arguments": args}}, binding)
+    return r["result"]
+
+
+def _seam_json(name, args, binding):
+    return json.loads(_seam_call(name, args, binding)["content"][0]["text"])
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk23-") as tmp:
+    root = Path(tmp)
+    repo = _rb_repo(root)          # origin + repo(main) seeded token/afk, zdict/base -> main
+    g(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], cwd=repo)
+    base_bind = {"ok": True, "actor": "human:alice", "kind": "human", "id": "alice",
+                 "branch": "zdict/human/alice",
+                 "worktree": str(repo / ".git/zdict/worktrees/human-alice")}
+    claude_bind = {"ok": True, "actor": "agent:claude", "kind": "agent", "id": "claude",
+                   "branch": "zdict/agent/claude",
+                   "worktree": str(repo / ".git/zdict/worktrees/agent-claude")}
+    unbound = {"ok": False, "error": "ZDICT_ACTOR is not set"}
+    sa, sr = os.environ.get("ZDICT_ACTOR"), os.environ.get("ZDICT_REPO")
+    try:
+        # Pin the seam to the temp clone BEFORE any write tool runs — a stray
+        # sync_base against the real repo would create .git/zdict + zdict/base there.
+        os.environ["ZDICT_REPO"] = str(repo)
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        # (1) write gate: an unbound caller is refused before any handler runs.
+        ub = _seam_call("propose_add", {"sense": {"id": "ai-coding/x"}, "facets": {}}, unbound)
+        check("tk23 unbound write -> actor_not_bound (server gate)",
+              ub.get("isError") is True and server.ACTOR_NOT_BOUND_CODE in ub["content"][0]["text"],
+              str(ub))
+
+        # (2) sync_base through the seam reaches the handler (already up to date here).
+        sb = _seam_json("sync_base", {}, base_bind)
+        check("tk23 sync_base via seam reaches handler (ok)", sb.get("ok") is True, str(sb))
+
+        # (3) legal add commits on the caller's branch only.
+        add = _seam_json("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/eager", "domain": "ai-coding",
+                      "equivalents": {"en": "Eager"}, "langs": ["en"],
+                      "alignment": {"reviewed_by": None, "reviewed_on": None}},
+            "facets": {"en": _rb_fm("eager", "Eager", "take now")}}, base_bind)
+        head_after_add = _rb_s(["rev-parse", "zdict/human/alice"], repo)
+        check("tk23 legal add via seam -> ok + lands on branch, not base/main",
+              add.get("ok") is True
+              and g(["cat-file", "-e", "zdict/human/alice:dictionary/ai-coding/eager/sense.json"],
+                    cwd=repo, check_ok=False).returncode == 0
+              and g(["cat-file", "-e", f"{base.BASE_REF_NAME}:dictionary/ai-coding/eager/sense.json"],
+                    cwd=repo, check_ok=False).returncode != 0, str(add))
+
+
+        # (4) illegal add (carries reviewed_by) rejected at append; HEAD unmoved.
+        forged = _seam_json("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/forge", "domain": "ai-coding",
+                      "equivalents": {"en": "Forge"}, "langs": ["en"],
+                      "alignment": {"reviewed_by": "human:fake", "reviewed_on": None}},
+            "facets": {"en": _rb_fm("forge", "Forge", "x")}}, base_bind)
+        check("tk23 forged reviewed_by via seam -> gate_rejected, HEAD unmoved",
+              forged.get("ok") is False and forged.get("code") == "gate_rejected"
+              and _rb_s(["rev-parse", "zdict/human/alice"], repo) == head_after_add, str(forged))
+
+        # (5) read base+pending with provenance; a pending proposal is NOT aligned.
+        rev = _seam_json("propose_revise", {"unit": "ai-coding/token",
+                        "changes": {"en": _rb_fm("token", "Token", "alice token")}}, base_bind)
+        lk = _seam_json("lookup", {"word": "Token"}, None)   # read: no binding needed
+        tok = next(m for m in lk["matches"] if m["unit"] == "ai-coding/token")
+        check("tk23 lookup via seam: base not aligned + your proposal w/ provenance",
+              rev.get("ok") is True and tok["base"]["state"] != "aligned"
+              and any(p["actor"] == "human:alice" and p["intent"] == "revise"
+                      and p.get("parent_base") for p in tok["pending"]), str(tok))
+
+
+        # (6) a second actor's different edit -> review_diff flags divergent through the seam.
+        os.environ["ZDICT_ACTOR"] = "agent:claude"
+        _seam_json("propose_revise", {"unit": "ai-coding/token",
+                   "changes": {"en": _rb_fm("token", "Token", "claude token")}}, claude_bind)
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        rd = _seam_json("review_diff", {}, None)
+        tdiv = next(u for u in rd["units"] if u["unit"] == "ai-coding/token")
+        check("tk23 review_diff via seam: token divergent across both branches",
+              tdiv["divergent"] is True
+              and set(tdiv["divergent_branches"]) == {"zdict/human/alice", "zdict/agent/claude"},
+              str(tdiv["divergent_branches"]))
+
+        # (7) retract tombstone through the seam: branch drops the unit.
+        rt = _seam_json("propose_retract", {"unit": "ai-coding/eager", "reason": "folded away"}, base_bind)
+        check("tk23 retract via seam -> ok and branch no longer has the unit",
+              rt.get("ok") is True and rt.get("intent") == "retract"
+              and g(["cat-file", "-e", "zdict/human/alice:dictionary/ai-coding/eager/sense.json"],
+                    cwd=repo, check_ok=False).returncode != 0, str(rt))
+
+        # (8) origin advances upstream (zdict/base now lags) -> sync_base advances it,
+        #     then an explicit rebase replays the caller's branch onto the new base.
+        new_up = add_upstream_commit(root)
+        sb2 = _seam_json("sync_base", {}, base_bind)
+        check("tk23 sync_base via seam advanced base to upstream",
+              sb2.get("ok") is True and sb2.get("advanced") is True and sb2.get("to") == new_up,
+              str(sb2))
+        rb = _seam_json("rebase_branch", {}, base_bind)
+        check("tk23 rebase_branch via seam: replayed onto new base, gate re-run ok",
+              rb.get("ok") is True and rb.get("rebased") is True
+              and rb.get("gate", {}).get("ok") is True
+              and _rb_s(["rev-parse", base.BASE_REF_NAME], repo) == new_up, str(rb))
+
+
+        # (9) open_pr pushes the caller's branch + renders the |unit|base|diff| body.
+        pr_res = _seam_json("open_pr", {}, base_bind)
+        check("tk23 open_pr via seam: branch pushed + table body + gh degrades",
+              pr_res.get("ok") is True and pr_res.get("pushed") is True
+              and "| atomic unit | base | diff | flags |" in (pr_res.get("body") or "")
+              and pr_res.get("pr_created") is False,
+              {k: v for k, v in pr_res.items() if k != "body"})
+        remote_tip = _rb_s(["ls-remote", "origin", "refs/heads/zdict/human/alice"], repo)
+        check("tk23 open_pr left the branch on origin (it really left the device)",
+              remote_tip and remote_tip.split()[0] == _rb_s(["rev-parse", "zdict/human/alice"], repo),
+              remote_tip)
+    finally:
+        _rb_restore(sa, sr)
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
+
 
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -1831,5 +1962,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18/tk19 primitives + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + rebase_branch + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18/tk19 primitives + tk23 single-seam end-to-end (MCP tool surface) + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + rebase_branch + read surface + open_pr selftest passed.")
 sys.exit(0)
