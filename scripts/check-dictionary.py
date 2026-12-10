@@ -25,6 +25,9 @@ Usage:
   python3 scripts/check-dictionary.py            # human-readable, repo root
   python3 scripts/check-dictionary.py --json     # machine-readable report
   python3 scripts/check-dictionary.py --root DIR # check another tree (self-test)
+  python3 scripts/check-dictionary.py --forbid-reviewed-by DIR
+                                                 # proposal mode (tk4): any carried
+                                                 # reviewed_by is illegal
 """
 from __future__ import annotations
 import json
@@ -205,7 +208,16 @@ def sense_ids_present(DICT: Path):
     return ids
 
 
-def check(root: Path):
+def check(root: Path, *, forbid_reviewed_by=False):
+    """Structural gate over a dictionary tree.
+
+    ``forbid_reviewed_by`` (tk4) turns on **proposal mode**: the tree being checked
+    is a *proposal* (an actor branch), and a proposal that carries or sets
+    ``alignment.reviewed_by`` is illegal — the sign-off is the maintainer's human
+    act at merge (ADR 0002), never something a proposal can bring with it. The
+    default (False) keeps base/CI behaviour exactly as before, where a signed
+    multi-facet sense is the legal ``aligned`` state.
+    """
     errors: list[str] = []
     infos: list[str] = []
     paths = resolve_paths(root)
@@ -238,6 +250,11 @@ def check(root: Path):
             merr: list[str] = []
             _validate(mdoc, schemas["sense"], sid + "/sense.json", merr)
             errors.extend(merr)
+            if forbid_reviewed_by and (mdoc.get("alignment") or {}).get("reviewed_by"):
+                errors.append(
+                    f"{sid}/sense.json: proposal carries alignment.reviewed_by — "
+                    "reviewed_by is human-only; a proposal must never carry or set it (ADR 0002)"
+                )
 
             # id / domain / path coherence
             if mdoc.get("id") != sid:
@@ -325,10 +342,11 @@ def derive_alignment(sid, facets, mdoc, errors):
 
 def main(argv):
     as_json = "--json" in argv
+    forbid = "--forbid-reviewed-by" in argv  # tk4: proposal mode (rebase re-run)
     root = Path(__file__).resolve().parent.parent
     if "--root" in argv:
         root = Path(argv[argv.index("--root") + 1]).resolve()
-    errors, infos = check(root)
+    errors, infos = check(root, forbid_reviewed_by=forbid)
     if as_json:
         print(json.dumps({"ok": not errors, "errors": errors, "senses": infos}, ensure_ascii=False, indent=2))
     else:

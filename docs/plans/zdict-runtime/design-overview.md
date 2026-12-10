@@ -140,7 +140,7 @@
    - "How to work here":新增"运行时(本地经 MCP 提提案)与直接编辑 repo"两条路径的区别说明,并重申"闸门只判结构,绝不自填 `reviewed_by`"。
    - Settled decisions 列表追加 ADR 0003(转 Accepted 后)。
 5. **`schema/sense.schema.json` / `check-dictionary.py`**
-   - 若 deprecate 走 `avoid`/`usage` 字段:确认现有 schema 是否已有这些字段(grep 命中 sense.json 里有 `avoid`),缺则扩 schema;**结构闸门新增一条**:提案 commit 试图携带 `reviewed_by` → 判非法(复用现有 "fabricated reviewed_by = error" 规则)。
+   - 若 deprecate 走 `avoid`/`usage` 字段:确认现有 schema 是否已有这些字段(grep 命中 sense.json 里有 `avoid`),缺则扩 schema;**结构闸门新增一条**:提案 commit 试图携带 `reviewed_by` → 判非法(复用现有 "fabricated reviewed_by = error" 规则)。**[已落地 tk4]**:checker 加 `check(root, forbid_reviewed_by=)` 提案模式 + CLI `--forbid-reviewed-by`——提案树中**任何**非 null `reviewed_by` 一律非法(strict,spec L131-133 字面「carrying or setting」),默认模式 base/CI 行为不变(signed aligned 不误杀);`tools.check_gate` 已透传,#13 append 接线与 #19 rebase 重跑直接可用。
    - retract:现有 checker 对"文件被删"的处理需验证(tombstone 在 base 侧才真删)。
  6. **CI / hooks**
     - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。

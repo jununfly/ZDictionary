@@ -145,6 +145,29 @@ check("no forked validator: shell defines no check(", "def check(" not in _shell
 check("no forked validator: shell does not import jsonschema",
       "import jsonschema" not in _shell_src)
 
+# 9c. tk4 — check_gate forwards forbid_reviewed_by (the proposal-mode rule).
+with tempfile.TemporaryDirectory(prefix="zdict-tk4-") as troot:
+    _t = Path(troot)
+    (_t / "schema").mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "schema" / "sense.schema.json", _t / "schema")
+    shutil.copy(REPO_ROOT / "schema" / "facet.schema.json", _t / "schema")
+    (_t / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _sd = _t / "dictionary" / "ai-coding" / "signed"
+    _sd.mkdir(parents=True)
+    (_sd / "sense.json").write_text(json.dumps({
+        "schema_version": "1", "id": "ai-coding/signed", "domain": "ai-coding",
+        "equivalents": {"en": "Signed", "zh": "已签核"}, "langs": ["en", "zh"],
+        "alignment": {"reviewed_by": "human:h", "reviewed_on": "2026-12-10"}}))
+    for _lg, _w in (("en", "Signed"), ("zh", "已签核")):
+        (_sd / f"{_lg}.md").write_text(
+            f"---\nsense: ai-coding/signed\nlang: {_lg}\nword: {_w}\nstatus: ready\n---\n# {_w}\nbody\n")
+    _errs_d, _ = tools.check_gate(_t)
+    _errs_p, _ = tools.check_gate(_t, forbid_reviewed_by=True)
+    check("check_gate default mode: signed sense stays legal (aligned)", _errs_d == [], str(_errs_d))
+    check("check_gate forbid_reviewed_by=True rejects the carried sign-off",
+          bool(_errs_p) and all("reviewed_by" in e for e in _errs_p), str(_errs_p))
+
 # 10. serve() end-to-end over a fake stdio pipe.
 in_lines = "\n".join([
     json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),

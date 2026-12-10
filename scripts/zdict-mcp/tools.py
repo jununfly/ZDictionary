@@ -63,7 +63,7 @@ def load_checker():
     return module
 
 
-def check_gate(root):
+def check_gate(root, forbid_reviewed_by=False):
     """Run the structural gate over a tree and return ``(errors, infos)``.
 
     **The single gate entry (tk3 / Q13).** This is the one hook the *append*
@@ -73,10 +73,17 @@ def check_gate(root):
     -overview L109 "不另造校验"); ``selftest-zdict-mcp.py`` mechanically holds
     that invariant (CI verdict == this call, and no second validator exists).
 
+    ``forbid_reviewed_by`` (tk4) turns on **proposal mode** for actor-branch
+    trees: a proposal that carries or sets ``alignment.reviewed_by`` is illegal
+    (strict, spec L131-133) — the sign-off is the maintainer's act at merge, never
+    something a proposal brings with it. #13's append gate and #19's rebase re-run
+    pass True; CI/base keep the default (False), where a signed sense is the legal
+    ``aligned`` state.
+
     Delegates entirely to the checker's ``check``. The gate validates *structure
     only* — it never derives or writes ``alignment.reviewed_by`` (ADR 0002).
     """
-    return load_checker().check(Path(root))
+    return load_checker().check(Path(root), forbid_reviewed_by=forbid_reviewed_by)
 
 
 def run_git(args, cwd=None):

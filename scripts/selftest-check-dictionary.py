@@ -135,6 +135,32 @@ def main():
         {"ai-coding/s": {"en": sid_fm("ai-coding/s", "en", "s", see_also=["ai-coding/ghost"])}},
         False))
 
+    # tk4 — proposal mode (forbid_reviewed_by=True): a proposal that CARRIES a
+    # sign-off is illegal, however legal that same tree is as committed base
+    # content (strict per spec L131-133 — "carrying or setting").
+    def run_forbid(name, senses, expect_substring="reviewed_by"):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            build(root, senses)
+            fix_ids(root)
+            errors, _ = checker.check(root, forbid_reviewed_by=True)
+            ok = bool(errors) and expect_substring in " ".join(errors)
+            print(f"  [{'PASS' if ok else 'FAIL'}] {name}: errors={len(errors)}"
+                  + ("" if not errors else f" :: {errors[0]}"))
+            return ok
+
+    results.append(run_forbid("proposal mode: signed ALIGNED sense is illegal",
+        {"ai-coding/p1": {"__review__": "human", "en": sid_fm("ai-coding/p1", "en", "p1"),
+                          "zh": sid_fm("ai-coding/p1", "zh", "题")}}))
+    results.append(run_forbid("proposal mode: signed single-facet sense is illegal too",
+        {"ai-coding/p2": {"__review__": "human", "en": sid_fm("ai-coding/p2", "en", "p2")}}))
+    # and the SAME tree stays legal in default mode — the rule is proposal-scoped,
+    # base/CI behaviour (aligned) is untouched.
+    results.append(run("default mode: same signed tree is still legal (aligned)",
+        {"ai-coding/p3": {"__review__": "human", "en": sid_fm("ai-coding/p3", "en", "p3"),
+                          "zh": sid_fm("ai-coding/p3", "zh", "核")}},
+        True, "aligned"))
+
     print("\n" + ("SELFTEST OK" if all(results) else "SELFTEST FAILED"))
     return 0 if all(results) else 1
 
