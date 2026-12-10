@@ -73,12 +73,13 @@ def check_gate(root, forbid_reviewed_by=False, extra_registered=None):
     -overview L109 "不另造校验"); ``selftest-zdict-mcp.py`` mechanically holds
     that invariant (CI verdict == this call, and no second validator exists).
 
-    ``forbid_reviewed_by`` (tk4) turns on **proposal mode** for actor-branch
-    trees: a proposal that carries or sets ``alignment.reviewed_by`` is illegal
-    (strict, spec L131-133) — the sign-off is the maintainer's act at merge, never
-    something a proposal brings with it. #13's append gate and #19's rebase re-run
-    pass True; CI/base keep the default (False), where a signed sense is the legal
-    ``aligned`` state.
+    ``forbid_reviewed_by`` (tk4) is the tree-level proposal mode: a proposal that
+    carries or sets ``alignment.reviewed_by`` is illegal (strict, spec L131-133).
+    It is a *standalone tree / CI* tool. The **append (tk13) and rebase (tk19)**
+    re-runs do NOT pass it — a branch tree is ``base + proposals`` and legitimately
+    inherits signed senses, so those paths run default mode + ``extra_registered``
+    and instead reject a sign-off change via ``propose._gate_precheck`` (inherit OK,
+    add/change/clear rejected).
 
     ``extra_registered`` (tk6) is the set of sense ids still registered **in base**
     though absent from ``root`` — the units this branch has *retracted* (a tombstone
@@ -186,10 +187,19 @@ def _lazy_read():
 def _lazy_pr():
     """Import ``pr`` on demand (same circularity reason as ``_lazy_sync``)."""
     try:
-        from . import pr  # package mode
+        from . import pr  # type: ignore  # package mode
     except ImportError:
         import pr  # type: ignore  # direct-script mode
     return pr
+
+
+def _lazy_rebase():
+    """Import ``rebase`` on demand (same circularity reason as ``_lazy_sync``)."""
+    try:
+        from . import rebase  # type: ignore  # package mode
+    except ImportError:
+        import rebase  # type: ignore  # direct-script mode
+    return rebase
 
 
 def _handle_sync_base(arguments):
@@ -370,7 +380,26 @@ def _handle_open_pr(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_rebase_branch(arguments):
+    """rebase_branch tool (tk19): replay the caller's branch onto base + re-gate.
+
+    A *write* tool — the server write gate requires an actor binding. It acts only
+    on the caller's own branch (resolved from ``ZDICT_ACTOR``), never base or another
+    actor, and is explicit only (never implicit). On a conflict or a gate rejection
+    the branch is restored to its pre-rebase tip. Missing base -> no_base; an actor
+    with no branch yet -> no_branch.
+    """
+    rebase = _lazy_rebase()
+    try:
+        res = rebase.do_rebase_branch()
+    except rebase.RebaseError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
+# After tk19 every declared tool is implemented — the scaffold's stub path stays
+# only as the contract (a registered, unimplemented tool -> not_implemented result).
 IMPLEMENTED_HANDLERS = {
     "lookup": _handle_lookup,
     "list_domain": _handle_list_domain,
@@ -382,6 +411,7 @@ IMPLEMENTED_HANDLERS = {
     "propose_revise": _handle_propose_revise,
     "propose_deprecate": _handle_propose_deprecate,
     "propose_retract": _handle_propose_retract,
+    "rebase_branch": _handle_rebase_branch,
     "open_pr": _handle_open_pr,
 }
 

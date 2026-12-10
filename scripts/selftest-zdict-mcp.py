@@ -88,13 +88,15 @@ check("review_diff is implemented (tk17)", "review_diff" in tools.IMPLEMENTED_HA
 check("open_pr is implemented (tk18)", "open_pr" in tools.IMPLEMENTED_HANDLERS)
 check("propose_deprecate is implemented (tk11)", "propose_deprecate" in tools.IMPLEMENTED_HANDLERS)
 check("propose_retract is implemented (tk12)", "propose_retract" in tools.IMPLEMENTED_HANDLERS)
-for name in [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]:
-    res = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                                 "params": {"name": name, "arguments": {}}})
-    body = res["result"]
-    txt = body["content"][0]["text"]
-    check(f"{name} -> not_implemented", body.get("isError") is True
-          and tools.NOT_IMPLEMENTED_CODE in txt, str(res))
+check("rebase_branch is implemented (tk19)", "rebase_branch" in tools.IMPLEMENTED_HANDLERS)
+# After tk19 every declared tool is wired; the not_implemented scaffold path stays
+# only as a *contract* (registered != implemented). With no live stub, drive it directly.
+_stubs = [n for n in tools.TOOL_NAMES if n not in tools.IMPLEMENTED_HANDLERS]
+check("all declared tools are implemented (tk19)", _stubs == [], str(_stubs))
+_stub_res = tools._stub("a_hypothetical_unimplemented_tool")({})
+check("not_implemented contract (via _stub): isError, never a silent success",
+      _stub_res.get("isError") is True and tools.NOT_IMPLEMENTED_CODE in _stub_res["content"][0]["text"],
+      str(_stub_res))
 
 # 5. unknown tool = JSON-RPC invalid-params error, NOT a not_implemented result.
 bad = server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
@@ -243,14 +245,11 @@ wb = server.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
                             "params": {"name": "propose_add", "arguments": {}}}, unbound)
 check("unbound + write -> actor_not_bound", wb["result"].get("isError") is True
       and server.ACTOR_NOT_BOUND_CODE in wb["result"]["content"][0]["text"], str(wb))
-# bound + a *still-stubbed* write tool -> not_implemented (propose_add/revise/
-# deprecate/retract and open_pr are now real and must not be driven here — they run
-# git against ZDICT_REPO, which is only pointed at a temp fixture in
-# selftest-zdict-worktree.py). rebase_branch is the remaining stub used as the probe.
-wc = server.handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
-                            "params": {"name": "rebase_branch", "arguments": {}}}, bound)
-check("bound + write (stubbed tool) -> not_implemented", wc["result"].get("isError") is True
-      and tools.NOT_IMPLEMENTED_CODE in wc["result"]["content"][0]["text"], str(wc))
+# (tk19: no write tool is a stub anymore, so the old "bound + stubbed write ->
+#  not_implemented" probe is retired; the not_implemented *contract* is checked
+#  directly via _stub above, and "bound + real write tool reaches its handler" is
+#  covered by id 135 below. Driving a real write tool here would run git.)
+
 # bound + a *real* write tool, but no ZDICT_ACTOR env -> the handler's own actor
 # re-resolution fails cleanly (isError). Proves the write gate reaches the real
 # handler and the handler is env-driven, not arg-driven. Env is isolated so this
@@ -306,10 +305,11 @@ if _saved is None:
 else:
     os.environ["ZDICT_ACTOR"] = _saved
 
-# 18. subprocess with ZDICT_ACTOR injected (per-actor startup config). A *stubbed*
-# write tool (rebase_branch) is used so this transport test never runs git; the
-# real handlers (incl. propose_retract tk12) are exercised over ZDICT_REPO=temp in
-# selftest-zdict-worktree.py.
+# 18. subprocess with ZDICT_ACTOR injected (per-actor startup config). All write
+# tools are real now (tk19), so this exercises the REAL rebase handler in a genuine
+# per-session process: pointed at an empty throwaway ZDICT_REPO (no zdict/base), it
+# must reach the handler and degrade cleanly to no_base — proving the write gate lets
+# a bound actor through end-to-end and never touches the caller's clone.
 bound_lines = "\n".join([
     json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
     json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -323,8 +323,9 @@ s2 = [json.loads(l) for l in p2.stdout.splitlines() if l.strip()]
 check("subprocess bound: exit 0", p2.returncode == 0, p2.stderr)
 check("subprocess bound: initialize branch", len(s2) >= 1
       and s2[0]["result"].get("zdict", {}).get("binding", {}).get("branch") == "zdict/agent/claude", p2.stdout)
-check("subprocess bound: stubbed write not_implemented", len(s2) >= 2
-      and tools.NOT_IMPLEMENTED_CODE in s2[1]["result"]["content"][0]["text"], p2.stdout)
+check("subprocess bound: real rebase handler reached -> no_base (isError, clean)",
+      len(s2) >= 2 and s2[1]["result"].get("isError") is True
+      and "no_base" in s2[1]["result"]["content"][0]["text"], p2.stdout)
 
 print()
 if _failures:

@@ -1646,7 +1646,183 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk12-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk19 — rebase_branch (explicit; only the caller's branch; re-runs the gate)
+# ===========================================================================
+# A stale actor branch can be replayed onto the advanced base. Three outcomes are
+# git-observable: a clean replay (branch moves, gate re-run passes), a conflict
+# (branch restored to its old tip), and a re-gate rejection (branch restored).
+# It must never touch base/main or another actor, and never fire implicitly.
+def _rb_fm(slug, word, body, see_also=()):
+    fm = f"---\nsense: ai-coding/{slug}\nlang: en\nword: {word}\nstatus: ready\n"
+    if see_also:
+        fm += "see_also: [" + ", ".join(see_also) + "]\n"
+    return f"{fm}---\n{body}\n"
+
+
+def _rb_unit(repo, slug, word, see_also=(), body="orig"):
+    d = repo / "dictionary" / "ai-coding" / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "sense.json").write_text(json.dumps({
+        "schema_version": "1", "id": f"ai-coding/{slug}", "domain": "ai-coding",
+        "equivalents": {"en": word}, "langs": ["en"],
+        "alignment": {"reviewed_by": None, "reviewed_on": None}}, ensure_ascii=False))
+    (d / "en.md").write_text(_rb_fm(slug, word, body, see_also))
+
+
+def _rb_repo(root):
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _rb_unit(repo, "token", "Token")
+    _rb_unit(repo, "afk", "Afk")
+    _with_gate_layout(repo)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    return repo
+
+
+def _rb_advance(repo, rel, text, msg):
+    """Move (or delete, when ``text`` is None) an upstream file on main and fast-forward
+    ``zdict/base`` onto it. Returns the new base sha."""
+    g(["checkout", "-q", "main"], cwd=repo)
+    p = repo / rel
+    if text is None:
+        g(["rm", "-q", "-r", rel], cwd=repo)
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", msg], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    g(["branch", "-f", base.BASE_REF_NAME, "main"], cwd=repo)
+    g(["checkout", "-q", "--detach"], cwd=repo)
+    return g(["rev-parse", base.BASE_REF_NAME], cwd=repo).stdout.strip()
+
+
+def _rb_env(repo, actor_id):
+    os.environ["ZDICT_REPO"] = str(repo)
+    os.environ["ZDICT_ACTOR"] = actor_id
+
+
+def _rb_restore(saved_actor, saved_repo):
+    if saved_actor is None:
+        os.environ.pop("ZDICT_ACTOR", None)
+    else:
+        os.environ["ZDICT_ACTOR"] = saved_actor
+    if saved_repo is None:
+        os.environ.pop("ZDICT_REPO", None)
+    else:
+        os.environ["ZDICT_REPO"] = saved_repo
+
+
+def _rb_s(args, cwd, ok=True):
+    """Run git and return stripped stdout (the file's ``g`` returns the process)."""
+    return g(args, cwd=cwd, check_ok=ok).stdout.strip()
+
+
+# --- clean replay + already-up-to-date + conflict ---
+with tempfile.TemporaryDirectory(prefix="zdict-tk19a-") as tmp:
+    root = Path(tmp)
+    repo = _rb_repo(root)
+    sa, sr = os.environ.get("ZDICT_ACTOR"), os.environ.get("ZDICT_REPO")
+    try:
+        _rb_env(repo, "human:alice")
+        tools.dispatch("propose_revise", {"unit": "ai-coding/token",
+                       "changes": {"en": _rb_fm("token", "Token", "alice token")}})
+        main_tip = _rb_s(["rev-parse", "main"], repo)
+        new_base = _rb_advance(repo, "dictionary/ai-coding/afk/en.md",
+                               _rb_fm("afk", "Afk", "upstream afk"), "upstream afk")
+        base_at_rebase = _rb_s(["rev-parse", base.BASE_REF_NAME], repo)
+        main_at_rebase = _rb_s(["rev-parse", "main"], repo)
+        rv = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        check("tk19 clean rebase: ok, rebased, gate re-run ok",
+              rv.get("ok") is True and rv.get("rebased") is True
+              and rv.get("already_up_to_date") is False and rv.get("commits") >= 1
+              and rv.get("gate", {}).get("ok") is True, str(rv))
+        check("tk19 branch tip moved to `to`",
+              rv.get("to") == _rb_s(["rev-parse", "zdict/human/alice"], repo), str(rv))
+        check("tk19 alice kept her token edit across the rebase",
+              _rb_s(["show", "zdict/human/alice:dictionary/ai-coding/token/en.md"], repo)
+              .endswith("alice token"), "token edit lost")
+        check("tk19 branch now carries the moved afk (base content)",
+              _rb_s(["show", "zdict/human/alice:dictionary/ai-coding/afk/en.md"], repo)
+              .endswith("upstream afk"), "afk not synced")
+        check("tk19 rebase itself never moves base or main",
+              _rb_s(["rev-parse", base.BASE_REF_NAME], repo) == base_at_rebase == new_base
+              and _rb_s(["rev-parse", "main"], repo) == main_at_rebase, "rebase moved base/main")
+        rv2 = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        check("tk19 second rebase is a no-op (already_up_to_date, not rebased)",
+              rv2.get("ok") is True and rv2.get("already_up_to_date") is True
+              and rv2.get("rebased") is False, str(rv2))
+        _rb_advance(repo, "dictionary/ai-coding/token/en.md",
+                    _rb_fm("token", "Token", "upstream token"), "upstream token move")
+        tip_before = _rb_s(["rev-parse", "zdict/human/alice"], repo)
+        rvc = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        wt_alice = Path(actor.resolve_binding("human:alice", repo_root=repo).worktree)
+        check("tk19 conflicting rebase -> rebase_conflict (isError)",
+              rvc.get("ok") is False and rvc.get("code") == "rebase_conflict", str(rvc))
+        check("tk19 conflict left the branch at its old tip + clean worktree",
+              _rb_s(["rev-parse", "zdict/human/alice"], repo) == tip_before
+              and _rb_s(["status", "--porcelain"], wt_alice) == "", "not rolled back")
+    finally:
+        _rb_restore(sa, sr)
+
+# --- rebase re-runs the gate: an upstream removal that strands the branch -> reject ---
+with tempfile.TemporaryDirectory(prefix="zdict-tk19b-") as tmp:
+    root = Path(tmp)
+    repo = _rb_repo(root)
+    _rb_unit(repo, "note", "Note", see_also=["ai-coding/afk"])   # note -> afk
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "seed note"], cwd=repo)
+    g(["push", "-q", "origin", "main"], cwd=repo)
+    g(["branch", "-f", base.BASE_REF_NAME, "main"], cwd=repo)
+    sa, sr = os.environ.get("ZDICT_ACTOR"), os.environ.get("ZDICT_REPO")
+    try:
+        _rb_env(repo, "human:alice")
+        tools.dispatch("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/zzz", "domain": "ai-coding",
+                      "equivalents": {"en": "Zzz"}, "langs": ["en"],
+                      "alignment": {"reviewed_by": None, "reviewed_on": None}},
+            "facets": {"en": _rb_fm("zzz", "Zzz", "a fresh term")}})
+        tip = _rb_s(["rev-parse", "zdict/human/alice"], repo)
+        _rb_advance(repo, "dictionary/ai-coding/afk", None, "upstream retracts afk")
+        rv = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        check("tk19 re-gate after upstream removal -> gate_rejected (branch restored)",
+              rv.get("ok") is False and rv.get("code") == "gate_rejected"
+              and "afk" in rv.get("error", "")
+              and _rb_s(["rev-parse", "zdict/human/alice"], repo) == tip, str(rv))
+    finally:
+        _rb_restore(sa, sr)
+
+# --- no_branch (actor never proposed) + no_base ---
+with tempfile.TemporaryDirectory(prefix="zdict-tk19c-") as tmp:
+    root = Path(tmp)
+    repo = _rb_repo(root)
+    sa, sr = os.environ.get("ZDICT_ACTOR"), os.environ.get("ZDICT_REPO")
+    try:
+        _rb_env(repo, "human:bob")   # bob has no branch yet
+        nb = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        check("tk19 actor with no branch -> no_branch",
+              nb.get("ok") is False and nb.get("code") == "no_branch", str(nb))
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nob = json.loads(tools.dispatch("rebase_branch", {})["content"][0]["text"])
+        check("tk19 rebase with no base -> no_base",
+              nob.get("ok") is False and nob.get("code") == "no_base", str(nob))
+    finally:
+        _rb_restore(sa, sr)
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
+
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
       "tk2 primitives ran only against temp fixtures")
@@ -1655,5 +1831,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18 primitives + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk11/tk13/tk6/tk12/tk14-tk18/tk19 primitives + sync_base + propose ledger (add/revise/deprecate/retract) + append gate + retract tombstone gate + rebase_branch + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
 sys.exit(0)
