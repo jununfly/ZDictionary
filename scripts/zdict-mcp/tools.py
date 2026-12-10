@@ -167,6 +167,15 @@ def _lazy_read():
     return read
 
 
+def _lazy_pr():
+    """Import ``pr`` on demand (same circularity reason as ``_lazy_sync``)."""
+    try:
+        from . import pr  # package mode
+    except ImportError:
+        import pr  # type: ignore  # direct-script mode
+    return pr
+
+
 def _handle_sync_base(arguments):
     """sync_base tool (tk8): fetch + fast-forward LocalDictBase under one flock.
 
@@ -285,6 +294,22 @@ def _handle_review_diff(arguments):
     return _json_result(res, is_error=False)
 
 
+def _handle_open_pr(arguments):
+    """open_pr tool (tk18): push the caller's branch + render the |unit|base|diff| body.
+
+    A *write* tool — the server write gate requires an actor binding before this
+    runs. Pushes only the caller's own branch (an ``actor`` argument naming someone
+    else is refused). ``gh pr create`` is best-effort: unavailable/failing gh
+    degrades to ``pr_created: false`` with the rendered body, never a silent error.
+    """
+    pr = _lazy_pr()
+    try:
+        res = pr.do_open_pr(actor_param=arguments.get("actor"))
+    except pr.ProError as exc:
+        return _json_result({"ok": False, "code": exc.code, "error": str(exc)}, is_error=True)
+    return _json_result(res, is_error=False)
+
+
 # Tools whose handler is real (vs the not_implemented stub). Grows per ticket.
 IMPLEMENTED_HANDLERS = {
     "lookup": _handle_lookup,
@@ -295,6 +320,7 @@ IMPLEMENTED_HANDLERS = {
     "sync_base": _handle_sync_base,
     "propose_add": _handle_propose_add,
     "propose_revise": _handle_propose_revise,
+    "open_pr": _handle_open_pr,
 }
 
 

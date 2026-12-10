@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14-tk17 layer.
+"""selftest-zdict-worktree.py — gate-of-the-gate for the tk2/tk7/tk8/tk9/tk10/tk14-tk18 layer.
 
 Covers the internal primitives (worktree lifecycle, sync lock, fetch-under-lock,
 LocalDictBase define/resolve, divergent/stale recompute) at the git-visible-
@@ -37,6 +37,7 @@ import actor  # noqa: E402
 import base  # noqa: E402
 import flags  # noqa: E402
 import lock  # noqa: E402
+import pr  # noqa: E402
 import propose  # noqa: E402
 import read  # noqa: E402
 import server  # noqa: E402
@@ -167,8 +168,8 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk2-") as tmp:
     # re-attach (branch already exists → add without -b), then prune.
     res3 = worktree.ensure_worktree(binding, "base", repo_root=repo)
     check("re-attach existing branch ok", res3["created"] is True, str(res3))
-    pr = worktree.prune_worktrees(repo_root=repo)
-    check("prune ok", pr["pruned"] is True)
+    pruned = worktree.prune_worktrees(repo_root=repo)
+    check("prune ok", pruned["pruned"] is True)
 
     # --- 5. agent id uses the same machinery, different kind ---
     ab = actor.resolve_binding("agent:claude", repo_root=repo)
@@ -1061,6 +1062,111 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk17-") as tmp:
         else:
             os.environ["ZDICT_REPO"] = _saved_repo
 
+# ===========================================================================
+# tk18 — open_pr (push own branch + |unit|base|diff| body + best-effort gh)
+# ===========================================================================
+with tempfile.TemporaryDirectory(prefix="zdict-tk18-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表")
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+    base_sha = g(["rev-parse", base.BASE_BRANCH_FULL], cwd=repo).stdout.strip()
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        tools.dispatch("propose_revise", {"unit": "ai-coding/token",
+                                          "changes": {"en": _rev_md("ai-coding/token", "en", "Token", "alice")}})
+        os.environ["ZDICT_ACTOR"] = "human:bob"
+        tools.dispatch("propose_revise", {"unit": "ai-coding/gloss",
+                                          "changes": {"en": _rev_md("ai-coding/gloss", "en", "Gloss", "bob")}})
+
+        # --- open_pr as alice: pushes HER branch only, degrades on gh ---
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        res = json.loads(tools.dispatch("open_pr", {})["content"][0]["text"])
+        check("open_pr ok with push (alice)", res.get("ok") is True and res.get("pushed") is True
+              and res.get("branch") == "zdict/human/alice", str({k: v for k, v in res.items() if k != "body"}))
+        check("open_pr degrades on non-GitHub remote (pr_created False + reason)",
+              res.get("pr_created") is False and isinstance(res.get("reason"), str) and res.get("reason"),
+              str(res.get("pr_created")))
+        check("open_pr units = alice's proposals only",
+              res.get("units") == ["ai-coding/token"], str(res.get("units")))
+        body = res.get("body") or ""
+        check("open_pr body is the |unit|base|diff| table with parent-base column",
+              "| atomic unit | base | diff | flags |" in body
+              and "| ai-coding/token |" in body and base_sha[:8] in body, body[:120])
+        check("open_pr body carries the full proposal content (details)",
+              "Proposal contents" in body and "<details>" in body and "alice" in body
+              and "Token" in body, body[-200:])
+
+        # --- the branch actually left the device: origin now has it ---
+        remote_sha = g(["ls-remote", "origin", "refs/heads/zdict/human/alice"], cwd=repo).stdout.split()[0]
+        check("open_pr pushed the actor branch to origin",
+              remote_sha == g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip(),
+              remote_sha)
+
+        # --- foreign actor refused (never push for someone else) ---
+        fy = json.loads(tools.dispatch("open_pr", {"actor": "human:bob"})["content"][0]["text"])
+        check("open_pr refuses a foreign actor argument",
+              fy.get("ok") is False and fy.get("code") == "not_your_actor", str(fy))
+
+        # --- no proposals -> refuse (no empty PRs) ---
+        os.environ["ZDICT_ACTOR"] = "human:carol"
+        np = json.loads(tools.dispatch("open_pr", {})["content"][0]["text"])
+        check("open_pr with no proposals -> no_proposals",
+              np.get("ok") is False and np.get("code") == "no_proposals", str(np))
+
+        # --- unbound caller is stopped by the server write gate ---
+        ub = server.handle_message({"jsonrpc": "2.0", "id": 80, "method": "tools/call",
+                                    "params": {"name": "open_pr", "arguments": {}}},
+                                   {"ok": False, "error": "ZDICT_ACTOR is not set"})
+        check("open_pr unbound -> actor_not_bound (server write gate)",
+              ub["result"].get("isError") is True
+              and server.ACTOR_NOT_BOUND_CODE in ub["result"]["content"][0]["text"], str(ub))
+
+        # --- pure renderer, no git: table row + flags + details content ---
+        rb = pr.render_pr_body([{
+            "unit": "d/u", "divergent": True, "stale": False,
+            "proposals": [{"actor": "human:x", "intent": "revise",
+                           "parent_base": "abcdef1234567890",
+                           "changed_files": ["dictionary/d/u/en.md"],
+                           "contents": {"dictionary/d/u/en.md": "hello body"}}],
+        }])
+        check("render_pr_body row carries flags + short parent-base + files",
+              "| d/u | abcdef12 | en.md — 1 file(s) | ⚠divergent |" in rb, rb)
+        check("render_pr_body details carry the file content verbatim",
+              "hello body" in rb and "<details>" in rb, rb[-160:])
+
+        # --- no base -> no_base ---
+        g(["update-ref", "-d", base.BASE_BRANCH_FULL], cwd=repo)
+        nb = json.loads(tools.dispatch("open_pr", {})["content"][0]["text"])
+        check("open_pr with no base -> no_base",
+              nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
 # --- 9. guard: tk2 left no side effects in the real repo ---
 check("real repo has no .git/zdict side effect",
       not (REPO_ROOT / ".git" / "zdict").exists(),
@@ -1070,5 +1176,5 @@ print()
 if _failures:
     print(f"FAIL — {len(_failures)} selftest assertion(s) failed: {_failures}", file=sys.stderr)
     sys.exit(1)
-print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14-tk17 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state/review_diff) selftest passed.")
+print("OK — zdict-worktree tk2/tk7/tk8/tk9/tk10/tk14-tk18 primitives + sync_base + propose ledger + read surface (lookup/list_domain/scan/search_by_state/review_diff) + open_pr selftest passed.")
 sys.exit(0)
