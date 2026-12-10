@@ -358,6 +358,19 @@ def _commit_on(repo, branch, from_ref, files):
     g(["checkout", "-q", "--detach"], cwd=repo)
 
 
+def _with_gate_layout(repo):
+    """Seed a fixture with the repo files the structural gate reads (schema +
+    domains.json). Since tk13 the append gate validates the FULL worktree tree,
+    so every fixture that drives a real propose needs the same layout as the
+    real repo (which CI guarantees)."""
+    (repo / "schema").mkdir(exist_ok=True)
+    shutil.copy(REPO_ROOT / "schema" / "sense.schema.json", repo / "schema")
+    shutil.copy(REPO_ROOT / "schema" / "facet.schema.json", repo / "schema")
+    if not (repo / "domains.json").exists():
+        (repo / "domains.json").write_text(json.dumps(
+            {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+
+
 with tempfile.TemporaryDirectory(prefix="zdict-tk9-") as tmp:
     root = Path(tmp)
     origin = root / "origin.git"
@@ -510,7 +523,15 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk10-") as tmp:
     g(["init", "-q", "-b", "main"], cwd=repo)
     g(["config", "user.name", "t"], cwd=repo)          # identity so commits work
     g(["config", "user.email", "t@t"], cwd=repo)
-    _mk_unit(repo, "ai-coding", "seed", "seed\n")
+    _with_gate_layout(repo)
+    seed = repo / "dictionary" / "ai-coding" / "seed"
+    seed.mkdir(parents=True, exist_ok=True)
+    (seed / "sense.json").write_text(json.dumps({
+        "schema_version": "1", "id": "ai-coding/seed", "domain": "ai-coding",
+        "equivalents": {"en": "Seed"}, "langs": ["en"],
+        "alignment": {"reviewed_by": None, "reviewed_on": None}}))
+    (seed / "en.md").write_text(
+        "---\nsense: ai-coding/seed\nlang: en\nword: Seed\nstatus: ready\n---\nseed\n")
     g(["add", "-A"], cwd=repo)
     g(["commit", "-q", "-m", "base commit"], cwd=repo)
     g(["remote", "add", "origin", str(origin)], cwd=repo)
@@ -641,6 +662,7 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk14-") as tmp:
     _mk_sense(repo, "ai-coding", "token", "Token", "词元")
     # gloss: human-signed-off -> base.state == aligned
     _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:hum")
+    _with_gate_layout(repo)
     g(["add", "-A"], cwd=repo)
     g(["commit", "-q", "-m", "base commit"], cwd=repo)
     g(["remote", "add", "origin", str(origin)], cwd=repo)
@@ -967,6 +989,7 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk17-") as tmp:
         {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
     _mk_sense(repo, "ai-coding", "token", "Token", "词元")
     _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表")
+    _with_gate_layout(repo)
     g(["add", "-A"], cwd=repo)
     g(["commit", "-q", "-m", "base commit"], cwd=repo)
     g(["remote", "add", "origin", str(origin)], cwd=repo)
@@ -1078,6 +1101,7 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk18-") as tmp:
         {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
     _mk_sense(repo, "ai-coding", "token", "Token", "词元")
     _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表")
+    _with_gate_layout(repo)
     g(["add", "-A"], cwd=repo)
     g(["commit", "-q", "-m", "base commit"], cwd=repo)
     g(["remote", "add", "origin", str(origin)], cwd=repo)
@@ -1157,6 +1181,111 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk18-") as tmp:
         nb = json.loads(tools.dispatch("open_pr", {})["content"][0]["text"])
         check("open_pr with no base -> no_base",
               nb.get("ok") is False and nb.get("code") == "no_base", str(nb))
+    finally:
+        if _saved_actor is None:
+            os.environ.pop("ZDICT_ACTOR", None)
+        else:
+            os.environ["ZDICT_ACTOR"] = _saved_actor
+        if _saved_repo is None:
+            os.environ.pop("ZDICT_REPO", None)
+        else:
+            os.environ["ZDICT_REPO"] = _saved_repo
+
+# ===========================================================================
+# tk13 — hard gate at append (reject BEFORE the commit; branch HEAD never moves)
+# ===========================================================================
+def _alice_wt(repo):
+    return repo / ".git" / "zdict" / "worktrees" / "human-alice"
+
+
+with tempfile.TemporaryDirectory(prefix="zdict-tk13-") as tmp:
+    root = Path(tmp)
+    origin = root / "origin.git"
+    repo = root / "repo"
+    g(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=root)
+    repo.mkdir()
+    g(["init", "-q", "-b", "main"], cwd=repo)
+    g(["config", "user.name", "t"], cwd=repo)
+    g(["config", "user.email", "t@t"], cwd=repo)
+    (repo / "domains.json").write_text(json.dumps(
+        {"schema_version": "1", "domains": [{"slug": "ai-coding"}]}))
+    _mk_sense(repo, "ai-coding", "token", "Token", "词元")
+    # gloss is ALIGNED in the base (signed) — the branch tree inherits it legally
+    _mk_sense(repo, "ai-coding", "gloss", "Gloss", "术语表", reviewed_by="human:m")
+    _with_gate_layout(repo)
+    g(["add", "-A"], cwd=repo)
+    g(["commit", "-q", "-m", "base commit"], cwd=repo)
+    g(["remote", "add", "origin", str(origin)], cwd=repo)
+    g(["push", "-q", "-u", "origin", "main"], cwd=repo)
+    g(["branch", base.BASE_REF_NAME, "main"], cwd=repo)
+
+    _saved_actor = os.environ.get("ZDICT_ACTOR")
+    _saved_repo = os.environ.get("ZDICT_REPO")
+    os.environ["ZDICT_REPO"] = str(repo)
+    try:
+        os.environ["ZDICT_ACTOR"] = "human:alice"
+        wt_dir = _alice_wt(repo)
+
+        # --- legal add passes the gate and lands ---
+        good = json.loads(tools.dispatch("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/eager", "domain": "ai-coding",
+                      "equivalents": {"en": "Eager", "zh": "急切"}, "langs": ["en", "zh"],
+                      "alignment": {"reviewed_by": None, "reviewed_on": None}},
+            "facets": {"en": _rev_md("ai-coding/eager", "en", "Eager", "take it all now"),
+                       "zh": _rev_md("ai-coding/eager", "zh", "急切", "立即全取")},
+        })["content"][0]["text"])
+        check("tk13 legal add passes the gate",
+              good.get("ok") is True and good.get("gate", {}).get("ok") is True, str(good))
+        head0 = g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip()
+
+        # --- carrying a reviewed_by is rejected at append; HEAD unchanged ---
+        forged = json.loads(tools.dispatch("propose_add", {
+            "sense": {"schema_version": "1", "id": "ai-coding/forge", "domain": "ai-coding",
+                      "equivalents": {"en": "Forge", "zh": "伪造"}, "langs": ["en"],
+                      "alignment": {"reviewed_by": "human:fake", "reviewed_on": None}},
+            "facets": {"en": _rev_md("ai-coding/forge", "en", "Forge", "x")},
+        })["content"][0]["text"])
+        check("tk13 carrying reviewed_by -> gate_rejected, isError",
+              forged.get("ok") is False and forged.get("code") == "gate_rejected"
+              and "reviewed_by" in forged.get("error", ""), str(forged))
+        check("tk13 rejected add never lands (HEAD unchanged)",
+              g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip() == head0,
+              "HEAD must not move on a rejected proposal")
+        check("tk13 worktree restored after rejection (no residue)",
+              g(["status", "--porcelain"], cwd=wt_dir).stdout.strip() == "",
+              g(["status", "--porcelain"], cwd=wt_dir).stdout)
+
+        # --- full-tree structural failure -> rejected + restored ---
+        bad_shape = json.loads(tools.dispatch("propose_revise", {
+            "unit": "ai-coding/eager", "changes": {"en": "no front matter here"}
+        })["content"][0]["text"])
+        check("tk13 structural violation -> gate_rejected (full-tree gate)",
+              bad_shape.get("ok") is False and bad_shape.get("code") == "gate_rejected",
+              str(bad_shape))
+        check("tk13 structural rejection leaves HEAD + worktree clean",
+              g(["rev-parse", "zdict/human/alice"], cwd=repo).stdout.strip() == head0
+              and g(["status", "--porcelain"], cwd=wt_dir).stdout.strip() == "")
+
+        # --- combination semantics: revising a SIGNED sense's facet is legal ---
+        signed_facet = json.loads(tools.dispatch("propose_revise", {
+            "unit": "ai-coding/gloss",
+            "changes": {"en": _rev_md("ai-coding/gloss", "en", "Gloss", "alice update")},
+        })["content"][0]["text"])
+        check("tk13 revising a signed sense's FACET is legal (inherited sign-off untouched)",
+              signed_facet.get("ok") is True and signed_facet.get("gate", {}).get("ok") is True,
+              str(signed_facet))
+
+        # --- but rewriting that signed sense.json WITH its sign-off is rejected ---
+        carry = json.loads(tools.dispatch("propose_revise", {
+            "unit": "ai-coding/gloss",
+            "changes": {"sense": {"schema_version": "1", "id": "ai-coding/gloss",
+                                  "domain": "ai-coding",
+                                  "equivalents": {"en": "Gloss", "zh": "术语表"},
+                                  "langs": ["en", "zh"],
+                                  "alignment": {"reviewed_by": "human:m", "reviewed_on": "2026-12-10"}}},
+        })["content"][0]["text"])
+        check("tk13 rewriting the signed manifest carries reviewed_by -> rejected",
+              carry.get("ok") is False and carry.get("code") == "gate_rejected", str(carry))
     finally:
         if _saved_actor is None:
             os.environ.pop("ZDICT_ACTOR", None)

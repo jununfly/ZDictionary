@@ -12,10 +12,13 @@ tk10 builds the commit mechanism for the two content intents — ``add`` creates
 sense directory, ``revise`` rewrites facet files (full-file replacement, the
 Human-ratified granularity). It writes **only inside the actor's worktree** (tk2)
 and commits **only onto the actor branch**; ``zdict/base`` and ``main`` are never
-touched. The **structural gate** (rejecting an illegal commit, including any
-attempted ``reviewed_by``) is deliberately **not** called here — that lands in
-tk13 (#4 + append gate). This module is the *how a proposal is written*; gating
-is a separate ticket by design (keeps tickets atomic).
+touched. Since **tk13** the hard structural gate runs at append, before the commit
+lands (US #11/#12, Q13's first gate point): an input-level precheck rejects any
+``sense.json`` *this proposal writes* that carries ``reviewed_by``, then the
+full-tree checker (``check_gate``, default mode) validates the would-be branch
+state — on failure the worktree is restored and the branch HEAD never moves.
+Inherited signed senses in the branch tree stay legal (ratified combination
+semantics: the proposal is judged on what *it* writes).
 
 ``parse_trailers`` lives here too so the read tools (tk14 ``lookup``, tk17
 ``review_diff``) reuse the exact provenance reader the writer produces — one
@@ -27,12 +30,12 @@ import json
 from pathlib import Path
 
 try:  # package import
-    from .tools import run_git, runtime_repo_root
+    from .tools import run_git, runtime_repo_root, check_gate
     from . import actor
     from . import base
     from . import worktree as wt
 except ImportError:  # direct script run
-    from tools import run_git, runtime_repo_root  # type: ignore
+    from tools import run_git, runtime_repo_root, check_gate  # type: ignore
     import actor  # type: ignore
     import base  # type: ignore
     import worktree as wt  # type: ignore
@@ -65,6 +68,57 @@ class BadInput(ProposeError):
 
 class GitFailed(ProposeError):
     code = "git_failed"
+
+
+class GateRejected(ProposeError):
+    """The structural gate rejected the proposal at append (tk13).
+
+    Nothing is committed: the branch HEAD does not move and the worktree is
+    restored to its pre-proposal state. ``errors`` carried in the message are the
+    gate's own (single-entry checker) verdict.
+    """
+
+    code = "gate_rejected"
+
+
+# --- append gate (tk13 — hard, before the commit lands) ----------------------
+
+
+def _gate_precheck(files):
+    """Input-level gate, before anything touches the worktree.
+
+    A ``sense.json`` **this proposal writes** must not carry a ``reviewed_by``
+    (strict on what the proposal itself writes). Inherited signed senses already
+    in the branch tree are NOT the proposal's doing and stay legal — that is the
+    tk13 ratified combination semantics: full-tree structural check (default mode)
+    + reviewed_by rejection scoped to what this proposal writes. Spec L131-133
+    "carrying or setting" is exactly this: the proposal carries = the proposal
+    writes it.
+    """
+    errs = []
+    for rel, content in files.items():
+        if not rel.endswith("/sense.json"):
+            continue
+        try:
+            doc = json.loads(content)
+        except json.JSONDecodeError:
+            continue  # malformed JSON is the full-tree gate's verdict, not here
+        rb = (doc.get("alignment") or {}).get("reviewed_by")
+        if rb:
+            errs.append(
+                f"{rel}: proposal carries alignment.reviewed_by — reviewed_by is "
+                "human-only; a proposal must never carry or set it (ADR 0002)"
+            )
+    if errs:
+        raise GateRejected(
+            "structural gate rejected the proposal at append: " + "; ".join(errs)
+        )
+
+
+def _discard(worktree_dir, stage_path):
+    """Restore the worktree to its pre-proposal state; the branch HEAD never moves."""
+    run_git(["reset", "-q", "--hard", "HEAD"], cwd=worktree_dir)
+    run_git(["clean", "-qfd", "--", stage_path], cwd=worktree_dir)
 
 
 # --- trailers ----------------------------------------------------------------
@@ -211,12 +265,25 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None, repo
     else:
         sid, stage_path, files = _compose_revise(unit, changes)
 
+    # --- hard gate at append (tk13, US #11/#12): reject BEFORE anything lands ---
+    _gate_precheck(files)  # what this proposal writes carries no reviewed_by
+
     written = []
     for rel, content in files.items():
         fp = wtp / rel
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
         written.append(rel)
+
+    # full-tree structural check on the would-be branch state (default mode: the
+    # inherited base content is legal; only the proposal's changes can fail it)
+    gate_errors, _gate_infos = check_gate(wtp)
+    if gate_errors:
+        _discard(wtp, stage_path)  # restore worktree; branch HEAD never moves
+        raise GateRejected(
+            "structural gate rejected the proposal at append: "
+            + " | ".join(gate_errors)
+        )
 
     trailers = format_trailers(binding.actor, intent, bref.sha)
     sha = _commit(wtp, f"zdict({intent}): {sid}", trailers, stage_path)
@@ -229,4 +296,5 @@ def do_propose(intent, *, sense=None, facets=None, unit=None, changes=None, repo
         "unit": sid,
         "parent_base": bref.sha,
         "files": sorted(written),
+        "gate": {"ok": True, "errors": []},
     }
