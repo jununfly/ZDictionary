@@ -135,16 +135,19 @@
    - Components 表:新增 `scripts/zdict-mcp/`(运行时薄壳,owning "the local proposal/read surface")。
    - Deliberate boundaries:把 "no server, database, or package runtime" 按第 4 节收窄为 "no authoritative server / no new SoT";并指向 ADR 0003。
    - Data flow 图:在现有 `write sense dir → checker → commit → CI` 前**加一段** `sync_base → LocalDictBase`;写路径旁注 `actor branch / trailer / ⚠divergent`。
-   - 仅当 MCP 真正建成再改,否则保持原样。
-4. **`AGENTS.md`**
-   - "How to work here":新增"运行时(本地经 MCP 提提案)与直接编辑 repo"两条路径的区别说明,并重申"闸门只判结构,绝不自填 `reviewed_by`"。
-   - Settled decisions 列表追加 ADR 0003(转 Accepted 后)。
+    - 仅当 MCP 真正建成再改,否则保持原样。**[已落地 task8]** MCP 已建成,overview.md 已改:正文加运行时层一段 + Components 表加 `scripts/zdict-mcp/` 行 + Deliberate boundaries 按第 4 节把 "no server…" 收窄为 "no database / no authoritative server / no new SoT" 并指向 ADR 0003;提案流的 reviewed_by 人工/merge 人工在正文旁注。Data-flow ASCII 图未改(内容闸门流程不变,运行时流程以 prose+组件表承载,不在同一图里混)。
+
+ 4. **`AGENTS.md`** **[已落地 task8]**
+    - "How to work here":新增"运行时(本地经 MCP 提提案)与直接编辑 repo"两条路径的区别说明,并重申"闸门只判结构,绝不自填 `reviewed_by`"。**已落地**:新增 "Two ways to contribute" 节(直接编辑 vs MCP 提案,含 append 失败不动 HEAD / retract tombstone / divergent-stale 只标记 / rebase 仅显式),并在 Layout & tools 列 `scripts/zdict-mcp/`,附两条运行时 selftest 命令。
+    - Settled decisions 列表追加 ADR 0003(转 Accepted 后)。**已落地**:ADR 0003 转 Accepted,列表已追加。
+
 5. **`schema/sense.schema.json` / `check-dictionary.py`**
    - 若 deprecate 走 `avoid`/`usage` 字段:确认现有 schema 是否已有这些字段(grep 命中 sense.json 里有 `avoid`),缺则扩 schema;**结构闸门新增一条**:提案 commit 试图携带 `reviewed_by` → 判非法(复用现有 "fabricated reviewed_by = error" 规则)。**[已落地 tk4]**:checker 加 `check(root, forbid_reviewed_by=)` 提案模式 + CLI `--forbid-reviewed-by`——提案树中**任何**非 null `reviewed_by` 一律非法(strict,spec L131-133 字面「carrying or setting」),默认模式 base/CI 行为不变(signed aligned 不误杀);`tools.check_gate` 已透传。**[tk13 修正定位]**:分支树 = base + 提案,树级 forbid 会误拒 base 继承的合法签核——append/rebase 接线采用**组合语义**(整树默认模式 + 仅对提案写入内容拒携带,见 tk13);树级 `forbid_reviewed_by` 保留为独立树/CI 工具(检查一棵应无签核的树)。**[已落地 tk5]** 核验结论:`avoid`/`usage` 现是 facet **正文段**约定(checker markers 识别),schema 无字段——而「Avoid 段存在」在现库是常规写作(20 facet),无法区分「术语废弃」。故 deprecate 采**双轨**(拍板):`sense.schema.json` 加可选 `deprecated:{since,replacement,reason}`(unit 级机器信号,`reason` 必填非空,现有词库零迁移)+ 正文 `**Avoid:**` 承载人类引导;checker 新联动规则:deprecated 且 reason 非空 → **每个 facet 必须有 Avoid 段**(两侧不得脱节)。#11 的 `propose_deprecate` 直接写这两处;读侧(`lookup` 透传 sense.json)自动可见。
     - retract:现有 checker 对"文件被删"的处理需验证(tombstone 在 base 侧才真删)。**[已落地 tk6,拍板]** 核验结论:checker 只遍历**当前树**上存在的 sense 目录,整个 unit 被删 → 该 unit 自身不再被校验(不报错);但**存活 facet 的 `see_also` 若指向被删 unit**,默认模式下判 `see_also target ... not a registered sense` → 真删前会误拒整个 retract 提案,与「真删仅 merge 落 base」冲突。**规则(单一 checker,不 fork 校验器)**:`check` 加可选参 `extra_registered`(base 仍注册、当前树已缺的 sense id 集 = 本分支已 retract 的 unit);`see_also` 目标命中 `present_ids ∪ extra_registered` 即视为已注册。append/review 由 `flags.tombstoned_ids(root, base_sha, worktree)`(base 的 `ls-tree` sense id − 工作树 `sense_ids_present`,复用 checker 同一 id 词表)算出并透传 `check_gate(root, extra_registered=)`;**默认模式(base/CI)不传**——merge 真删后遗留的悬挂引用仍是硬错(收口点交给 maintainer)。仅放宽 `see_also` 一条:facet 被单删导致 `langs != facet files`、或 `extra` 也救不了的纯幽灵目标,照旧拒绝。测试:`selftest-check-dictionary.py` 三条(retract 宽容 / base-CI 仍拒 / 纯幽灵不赦)+ `selftest-zdict-worktree.py` tk6 块(base 干净→删 beta→`tombstoned_ids=={beta}`→带 extra 整树过、不带 extra 报悬挂→经 `propose` 端到端 append 落分支且 base 仍有 beta)。
 
- 6. **CI / hooks**
-    - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。
+  6. **CI / hooks** **[已落地 task8]**
+     - `.github/workflows/check.yml` / `.githooks/pre-commit`:确认仍跑同一 checker;闸门三处(append/review/CI)中,append 与 review 由 MCP 内部调用同一脚本,不另写校验逻辑。**已落地**:CI 除 `check-dictionary.py`+`selftest-check-dictionary.py` 外,追加 `selftest-zdict-mcp.py`+`selftest-zdict-worktree.py`(复用同一 `check_gate` 入口、临时仓、纯 stdlib);pre-commit 仍只跑 `check-dictionary.py`(轻量本地镜像),注释点明运行时 append gate 复用同一脚本。schema 项:tk5 已加 `deprecated` 可选字段,`avoid`/`usage` 保持 facet 正文段(非 schema 字段),本轮无需再扩。
+
     - `[已落地 tk3]` 单一入口已认定并由机械测试守住:`tools.check_gate(root)` 是 append/review 共享的那一个入口(委派 `check-dictionary.py::check`),CI 直接跑同一脚本;`selftest-zdict-mcp.py` 断言 (i) 子进程 `check-dictionary.py --json` 与 `check_gate` 在同一树上判定逐项相等、退出码与 `ok` 一致,(ii) `load_checker()` 解析到的正是 `check-dictionary.py`,(iii) `scripts/zdict-mcp/` 内不含第二校验器(无 `def check(`、无 `import jsonschema`)。入口本身不改行为,`check_gate` 返回形状保持 `(errors, infos)`。
 
 ### C. 明确**不改**的东西(防误动)

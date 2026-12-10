@@ -103,8 +103,12 @@ remains human-only.
   proposal, `divergent`, `stale`, `retract`, `deprecate`, `actor`, structural gate.
 - **`docs/architecture/overview.md`, `AGENTS.md`, `schema/`, and CI/hooks are
   updated only when the runtime is actually built** (per the map's rule that a
-  component not yet existing stays outside the durable tree). This ADR is the
-  decision of record ahead of that build.
+  component not yet existing stays outside the durable tree). This ADR was the
+  decision of record ahead of that build; **the build landed (tk2–tk19) and those
+  updates were applied in the same closeout** — overview/AGENTS now describe the
+  runtime layer and its human-only sign-off, `schema/sense.schema.json` gained the
+  optional `deprecated` field (tk5; `avoid`/`usage` stay facet body sections, not
+  schema fields), and CI runs the same checker plus the runtime selftests.
 - **New risks accepted:** a resident-free but still present stdio process per
   session; git-ref/worktree sprawl as actors grow; abuse surface for autonomous
   `open_pr` under a team of callers (deferred to v2 rate-limiting).
@@ -114,6 +118,8 @@ remains human-only.
 
 ## Status
 
-Proposed. Recorded 2026-12-09. Not yet implemented; moves to Accepted when the
-runtime layer lands, at which point `overview.md` / `AGENTS.md` are updated to
-match this ADR.
+Accepted. Recorded 2026-12-09, implemented and landed 2026-12-10 (the runtime
+layer under `scripts/zdict-mcp/` — read tools, gated `propose_add/revise/deprecate/
+retract`, `sync_base`, `review_diff`, `open_pr`, `rebase_branch` — all shipped and
+self-tested; §6's twelve tools are implemented). `overview.md` and `AGENTS.md` were
+updated to match this ADR in the same closeout (task8).
