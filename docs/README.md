@@ -42,6 +42,12 @@ Architecture (supporting — what the system is, not why):
 
 - [Architecture overview](architecture/overview.md)
 
+Closeout evidence (supporting — record of a finished run, not a decision):
+
+- [zdict-runtime closeout record](evidence/zdict-runtime-closeout.md)
+- [zdict-runtime process summary](evidence/zdict-runtime-process-summary.md)
+- [zdict-runtime metrics report](evidence/zdict-runtime-metrics.md)
+
 ## Categories
 
 Long-lived (durable):
@@ -57,6 +63,10 @@ Long-lived (durable):
   tracker, triage labels, documentation entry points). The zh↔en alignment
   contract is a decision, so it lives in `zj-adr` (0002), not here.
 - `architecture` — what the system now is. In use (the overview page).
+- `evidence` — durable record of a finished `zj-dp-driven` run (closeout + process-summary +
+  metrics). In use (`zdict-runtime`). Where a closeout record is a one-run account, the adopted
+  `zj-retros` category remains the intended long-term home for reflective retrospectives; naming
+  is reconciled in a later knowledge pass.
 
 Process material (not durable):
 
