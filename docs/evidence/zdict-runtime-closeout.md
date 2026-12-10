@@ -58,11 +58,19 @@ The `.governed.json` marker (consumed by `closeout delete`) records:
 - `corpus` — the carrier-dir `.md` still on disk at closeout (advisory cross-check baseline);
 - `audit_ref` — this page + `zdict-runtime-process-summary.md` + `zdict-runtime-metrics.md`.
 
-## Limitations (stated honestly)
+## Limitations & correction (stated honestly)
 
-- zj-docs-ontology's `docs_governance.py` validator lives in the external ZAgentic repo, **not in
-  ZDictionary**, so the §5.2 "ontology pass" was not a scripted `--validate` run. The governance
-  act here is this documented promote/extract decision + the map registration, with `audit_ref`
-  pointing at the exports so a later reviewer has a trail beyond the marker's mere existence.
+- **Correction (post-hoc):** an earlier note claimed the `zj-docs-ontology` validator was only in
+  the external ZAgentic repo and therefore "not runnable here". That was wrong — the validator
+  ships **with the installed skill bundle**
+  (`…/skills/000000000012/zj-docs-ontology-…/scripts/docs_governance.py`, 1540 lines, plus
+  `validate_ontology_model.py` and `check_gate.py`). The mistake was a search-location error:
+  looking inside the ZDictionary repo tree instead of resolving the tool through the installed skill.
+- `docs_governance.py --validate .` was subsequently run (read-only). It confirms the map
+  registration is valid — all three `docs/evidence/` pages resolve as live `map_links`. Two
+  diagnostics surfaced, both permitted / advisory: `EXEC_CHECKLIST_NOT_DECLARED` (a `--validate`
+  run without a `--topic` is an inventory, not a signed-off full governance pass) and
+  `PRESET_DIVERGENCE` (the repo omits several canonical long-lived categories — allowed).
+  A full signed pass would use `--proposal --topic zdict-runtime --emit-checklist`.
 - The repo map's adopted closeout category is `zj-retros`; this run followed the standing
   project precedent of `docs/evidence/`. Naming can be reconciled in a later knowledge pass.
