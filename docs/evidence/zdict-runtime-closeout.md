@@ -58,6 +58,34 @@ The `.governed.json` marker (consumed by `closeout delete`) records:
 - `corpus` — the carrier-dir `.md` still on disk at closeout (advisory cross-check baseline);
 - `audit_ref` — this page + `zdict-runtime-process-summary.md` + `zdict-runtime-metrics.md`.
 
+## Ontology pass — plan-of-record (issued, not signed off)
+
+`docs_governance.py --proposal --topic zdict-runtime --emit-checklist` was run (from the
+ZAgentic repo checkout; see note below on bundle version skew). Exit 0; it emitted the
+plan-of-record, sanitized copies stored alongside this file:
+`zdict-runtime-ontology-checklist.json` (confirmation_id `683d8d94…`) and
+`zdict-runtime-ontology-proposal.json`.
+
+What the pass actually established:
+- `diagnostics: []`, `mutations: []` — no hard structural errors at emit time.
+- `graph_snapshot` binds every map page; the three `docs/evidence/` pages appear as supporting
+  (role/authority-id null), matching the agreements/references style — so the map registration is
+  structurally valid (plain supporting links do not need inline binding).
+- Checklist has 6 steps (1–5 + `action-1`), **all `pending`**.
+
+Two honest reasons this is NOT a green "complete" pass:
+1. **Step 5 requires the `architecture-validator.txt` witness** produced by `/zj-docs-architecture`
+   (`architecture_witness: not-declared`, fingerprint null). That skill was not run here, so the
+   witness is legitimately absent. Dropping a placeholder to force green is exactly the
+   self-attestation the design forbids — not done.
+2. **`action-1` = `review-process-material`** lists 16 targets (the stale `dp-driven/build/` run
+   zone, the `zdict-runtime` carrier md, plus `design-overview.md` / `spec.md`) and its own clause
+   requires a Human to confirm each durable extraction and each deletion candidate. Not executed.
+
+Bundle version skew: the skill-discovery install copy was `docs_governance.py` = 1540 lines and its
+path rotated away between sessions; this pass ran the repo checkout copy = 1975 lines (repo ahead of
+the installed snapshot). Noted as a separate consistency observation, not acted on.
+
 ## Limitations & correction (stated honestly)
 
 - **Correction (post-hoc):** an earlier note claimed the `zj-docs-ontology` validator was only in
