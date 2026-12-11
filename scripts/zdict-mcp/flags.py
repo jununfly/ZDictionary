@@ -1,6 +1,6 @@
 """divergent / stale recomputation (tk9) — pure git math, nothing stored.
 
-ADR 0003 / spec L139-141, design-overview L90-91:
+Per ADR 0003 (divergence & staleness):
 
   - **stale**     : an actor branch whose ``merge-base`` with the new base LAGS
                     the base **and** whose changed unit also moved upstream
@@ -9,7 +9,7 @@ ADR 0003 / spec L139-141, design-overview L90-91:
                     common base — the branches' ``<unit>`` trees differ.
 
 Both are computed **purely from git** at read / ``sync_base`` time. Nothing here
-is persisted (spec L172-174 — "derived state is never persisted"; git is the only
+is persisted (derived state is never persisted; git is the only
 source of truth), so ``sync_base`` (tk8) recomputes them fresh on every advance,
 and the read tools (tk16 ``search_by_state``, tk17 ``review_diff``) call the
 **same** functions rather than forking a second implementation.
@@ -122,7 +122,7 @@ def compute_stale(root, base_sha):
     """``[{"branch", "units": [...]}, ...]`` — behind-base branches whose changed
     unit moved upstream.
 
-    A branch is stale only when BOTH hold (spec L140-141): its merge-base with
+    A branch is stale only when BOTH hold (ADR 0003): its merge-base with
     the new base lags the base, AND a unit it changed was also changed between
     that merge-base and the new base. Clean units that upstream did not touch
     are never marked stale.
@@ -149,7 +149,7 @@ def compute_divergent(root, base_sha):
 
     Each branch's changes are measured against *its* merge-base with the new
     base (its fork point). A unit is divergent only when touched by >=2 branches
-    AND their tree blobs for that unit are not all equal (spec L139).
+    AND their tree blobs for that unit are not all equal (ADR 0003).
     """
     if not base_sha:
         return []

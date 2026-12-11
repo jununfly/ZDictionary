@@ -1,6 +1,6 @@
 """Advisory sync lock (tk2).
 
-design-overview Q18c / spec L125: the *only* shared critical section in the
+Per ADR 0003 (Q18c): the *only* shared critical section in the
 runtime is ``sync_base``'s fetch, guarded by an advisory flock. This module is
 that guard — a mechanism, not a policy; ``sync.py`` calls it, ``sync_base``'s
 tool handler (tk8) calls ``sync_fetch`` which calls this.

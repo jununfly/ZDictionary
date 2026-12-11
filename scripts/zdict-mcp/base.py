@@ -1,6 +1,6 @@
 """LocalDictBase — the read-only consensus snapshot (tk7: define + resolve).
 
-ADR 0003 / spec L22-25, L108-110: ``LocalDictBase`` is a local ref mirroring the
+Per ADR 0003 (LocalDictBase): ``LocalDictBase`` is a local ref mirroring the
 repo's consensus, **read-only**, advancing **only** via an explicit
 ``sync_base``. tk7 *defines* that object and *resolves* its current commit; it
 never creates or moves the ref — the first materialization and every advance

@@ -1,6 +1,6 @@
 """open_pr (tk18) — push the actor branch + render the ``|unit|base|diff|`` body.
 
-ADR 0003 L75-77 / spec L142-145: the write path **leaves the device as a PR**; a
+Per ADR 0003 (PR boundary): the write path **leaves the device as a PR**; a
 branch is one PR unit. An Agent may open the PR autonomously (Q11); **merging and
 filling ``reviewed_by`` stay human** (ADR 0002). This is a *write* tool — the
 server's write gate requires an actor binding before it even reaches here.

@@ -44,8 +44,8 @@ page"; durable content "lands under docs/" only via a promoted page. Decision fo
 
 | carrier md | terminal state | where the durable value lives |
 | --- | --- | --- |
-| `tickets.md` | extract-then-discard | ticket outcomes are in git history + this record + `design-overview.md` |
-| `findings/F0`–`F3.md` | extract-then-discard | ADR 0003, `design-overview.md`, and the `tk24`/`tk6`/`tk12`/`tk19` tests |
+| `tickets.md` | extract-then-discard | ticket outcomes are in git history + this record + `docs/references/zdict-runtime.md` |
+| `findings/F0`–`F3.md` | extract-then-discard | ADR 0003 (+ its Decision ledger), `docs/references/zdict-runtime.md`, and the `tk24`/`tk6`/`tk12`/`tk19` tests |
 
 Route chosen: **promote the closeout record + process-summary + metrics to durable under
 `docs/evidence/`; delete the SQLite carrier + its sidecars/views; leave the carrier `.md` on disk

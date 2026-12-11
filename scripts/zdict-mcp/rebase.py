@@ -1,13 +1,13 @@
 """rebase_branch (tk19) — explicitly replay the *caller's* branch onto the base.
 
-ADR 0003 / spec L93-96, design-overview Q21b:
+Per ADR 0003 (rebase_branch — rebase only the caller's branch, re-run gate):
 
 - **Only the caller's own branch.** The actor binding comes from ``ZDICT_ACTOR``
   (static injection); there is no argument naming someone else, so a rebase can
   never touch another actor's branch, ``zdict/base`` or ``main``.
-- **Then re-run the structural gate** (spec #25). The rebased tree is base + this
+- **Then re-run the structural gate** (ADR 0003). The rebased tree is base + this
   branch's proposals; it must still pass the single checker.
-- **Never implicit** (spec #26 / design 否决项). This is only the explicit tool —
+- **Never implicit** (ADR 0003 否决项). This is only the explicit tool —
   nothing calls it behind an actor's back, and it never advances base (that is
   ``sync_base``'s job).
 

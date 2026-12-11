@@ -140,7 +140,7 @@ def main():
 
     # tk4 — proposal mode (forbid_reviewed_by=True): a proposal that CARRIES a
     # sign-off is illegal, however legal that same tree is as committed base
-    # content (strict per spec L131-133 — "carrying or setting").
+    # content (strict per ADR 0003 — "carrying or setting").
     def run_forbid(name, senses, expect_substring="reviewed_by"):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

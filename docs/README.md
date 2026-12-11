@@ -37,6 +37,7 @@ are not unmapped):
 References (supporting lookup surfaces):
 
 - [Lookup & i18n fallback rule](references/i18n-lookup.md)
+- [ZDict runtime spec](references/zdict-runtime.md)
 
 Architecture (supporting — what the system is, not why):
 

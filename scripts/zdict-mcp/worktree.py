@@ -1,6 +1,6 @@
 """Per-actor git worktree lifecycle (tk2).
 
-design-overview Q18c / spec L125: each actor branch gets its own worktree
+Per ADR 0003 (Q18c): each actor branch gets its own worktree
 sharing the ``.git`` object store. tk2 ships exactly three primitives and no
 policy on top of them:
 
@@ -13,7 +13,7 @@ Boundaries held:
 - **What ``base`` *is* stays tk7's** (LocalDictBase). tk2 receives ``base_ref``
   as a parameter; it never resolves a consensus tag or fetches on its own.
 - **Nothing is implicit.** No auto-create, auto-remove, auto-prune, auto-rebase
-  (design-overview 否决项 / Q26) — the caller (tk8 ``sync_base``, tk10
+  (ADR 0003 否决项) — the caller (tk8 ``sync_base``, tk10
   ``propose_*``, tk18 ``open_pr``) decides when to invoke these.
 - **No state stored.** Every answer is queried from git each call
   (project anti-drift rule: derived state is never persisted).

@@ -1,6 +1,6 @@
 """Read surface (tk14): ``lookup`` = base content + pending proposals + flags.
 
-spec L28-29 / L136-141, US #2/#3/#6:
+Per ADR 0003 (read is first-class), US #2/#3/#6:
 
   A lookup returns the **base** content for a sense (word × domain) **plus** any
   *pending* proposals on that unit, each tagged with actor, intent, and the
@@ -9,7 +9,7 @@ spec L28-29 / L136-141, US #2/#3/#6:
 Every read goes to **git**, never the working tree: ``LocalDictBase`` is a local
 branch, so the checked-out files may sit on another ref — the base snapshot is
 only correct via ``git show <base_sha>:<path>``. This module is *stateless reads*
-(spec L172-174 "derived state is never persisted"): it writes nothing and moves
+(derived state is never persisted): it writes nothing and moves
 no ref.
 
 Reuses the seams other tickets own, so there is exactly one codec each for
@@ -384,7 +384,7 @@ def do_search_by_state(state, repo_root=None):
     """Units in a local-disagreement ``state``, each as ``{unit, branches}``.
 
     All three states are **branch-derived, recomputed fresh from git** (never
-    stored, spec L172-174) and share one output shape:
+    stored, ADR 0003) and share one output shape:
 
       - ``pending``   : units an actor branch changed over the base (its own proposals) — ``flags.pending_units``
       - ``divergent`` : units touched differently on >=2 branches — ``flags.compute_divergent``

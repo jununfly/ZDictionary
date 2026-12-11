@@ -4,8 +4,7 @@
 Mirrors the style of ``selftest-check-dictionary.py``: drive the seam, assert
 externally observable behavior, exit non-zero on any violation.
 
-The seam = the MCP tool-dispatch surface (docs/plans/zdict-runtime/spec.md
-§Testing); nothing here mocks git or the checker's rules. It proves:
+The seam = the MCP tool-dispatch surface (ADR 0003, Testing seam); nothing here mocks git or the checker's rules. It proves:
   * tk0 — transport + registration + the not_implemented contract + reuse seams.
   * tk1 — ZDICT_ACTOR parsing, actor→(branch, worktree) binding derivation, and
     the write-path gate (unbound write -> actor_not_bound; reads never blocked).
@@ -216,7 +215,7 @@ for bad in [None, "", "alice", "bot:alice", "human:alice:x", "human:", ":alice",
             "human:bad/id", "human:.dot", "human:-dash", "human:a..b", "human:x.lock"]:
     check(f"reject {bad!r}", _raises(actor.parse_actor, bad))
 
-# 14. read/write partition (single source, mirrors §6).
+# 14. read/write partition (single source, mirrors the tool surface).
 reads, writes = tools.read_tool_names(), tools.write_tool_names()
 check("read/write disjoint", set(reads).isdisjoint(writes))
 check("read|write == all tools", set(reads) | set(writes) == set(tools.TOOL_NAMES))

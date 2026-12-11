@@ -1,6 +1,6 @@
 """Actor identity + binding resolution (tk1).
 
-Static injection (ADR 0003 / spec L123-124, design-overview Q18b / Q19(1)):
+Static injection (ADR 0003, Q18b / Q19(1)):
 ``ZDICT_ACTOR`` is set once at spawn — one per-session process, one actor.
 This module *derives* that actor's binding (git branch + worktree location);
 it never stores or creates anything. A worktree path computed here is only a
@@ -15,7 +15,7 @@ safe and filesystem-safe, which is what makes ``branch_name`` and
 
 Anti-drift: no state is persisted here. The binding is recomputed from the
 environment every start — there is deliberately no central session registry
-(spec L124).
+(ADR 0003).
 """
 from __future__ import annotations
 

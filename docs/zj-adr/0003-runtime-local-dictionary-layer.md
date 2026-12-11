@@ -94,6 +94,46 @@ source of truth.** The runtime is a stateless stdio MCP shell over git; the git
 content tree remains the single source of truth, and `alignment.reviewed_by`
 remains human-only.
 
+### Decision ledger (Q1–Q22, from the design grilling)
+
+The prose above is authoritative; this ledger preserves the numbered decision
+scheme and the explicit rejections, so a reader can trace each locked choice
+and each option that was ruled out (kept here to prevent revisiting them).
+
+| # | 决策 | 取值 |
+|---|---|---|
+| Q1 | 运行时价值 | 读+写，**读一等公民** |
+| Q2 | 「格式检查+校对」= 一个**自动**功能，按 repo 固定约束执行，保输入从源头合法 | 自动（结构闸门） |
+| Q2 | 「review Diff」= 另一功能，呈现本地累计变更/分歧 | 显式检视 |
+| Q3 | 协作形态 | **Human & Agent 共维**（单设备多 Human 多 Agent），非单人自用 |
+| Q4 | 运行时边界 | 贴 repo 的**薄层**，不新增权威真相源；索引仅作可重建派生 |
+| Q5 | 闸门边界 | **只判结构**；`reviewed_by` 永远人填（守 ADR-0002） |
+| Q6 | base/diff 载体 | 全贴 **git**；base 只读；**diff 按 actor 分分支**（Q18 修订） |
+| Q7 | 分歧表示 | **冲突即标记** `divergent` |
+| Q8 | 读语义 | **base 优先 + 附带 pending 提案**（带 provenance/state） |
+| Q9 | 并发写 | **追加不覆盖**（提案=新 commit） |
+| Q10 | diff 行形状 | **每 (unit, 提案) 一行**，unit 可重复 |
+| Q11 | PR 发起权 | **Agent 可自主开 PR**；merge + `reviewed_by` 锁 maintainer |
+| Q12 | pull 撞 base 前进 | 落后提案标 **`stale`/needs-rebase**，只标记 |
+| Q13 | 闸门时机 | **append（硬）+ review + CI** 三处 |
+| Q14 | 「删」词表 | **tombstone（retract）+ deprecate（走 avoid/usage）双词表** |
+| Q15 | 查询粒度 | 按 word / domain / 跨域 + **状态筛选**；`review_diff` **Agent 可调** |
+| Q16 | 提案账本 | **git commit/branch 即账本**，零自造状态 |
+| Q17 | base 前进 | 仅**显式 `sync_base`** 触发，无隐式/自动 |
+| Q18b | 分支粒度 | **per-actor**：actor=分支名，一条分支=一个 PR 单元 |
+| Q18c | 并发原语 | **git worktree**（共享 .git，各 actor 各占工作目录）；`sync_base` fetch 加 **flock** |
+| Q18d′/Q20 | 传输 | **stdio 每会话一进程薄壳**（否决常驻仲裁进程，那实为 Streamable HTTP） |
+| Q19 | 序列化 | 提案=commit 改内容树；元数据走 **commit trailer**；PR 正文=diff 渲染的 md 表 |
+| Q19(1) | actor 身份来源 | **spawn 时静态注入** `ZDICT_ACTOR`（每 actor 各一份启动配置） |
+| Q21 | stale 处置 | 默认**只标记**；开放**显式 `rebase_branch`** 工具（仅动自己分支，绝不隐式） |
+| Q22 | AI「建议对齐」 | **v1 不做** |
+
+**否决项（显式记录，防回头）:**
+- 自定义 LocalDictDiff 数据结构 → 用 **git branch/worktree** 取代。
+- 中央会话态/常驻仲裁进程 → 否决（第二真相源 + 重引 daemon）；在场/锁协调仅 `git ref + flock`。
+- last-write-wins 吞分歧 → 否决；divergent 必须显式暴露。
+- 自动 rebase / 自动 pull 前进 base → 否决；base 前进与 stale 重算都是显式可预期动作。
+
 ## Consequences
 
 - **What stays untouched:** ADR 0001 and ADR 0002 text; the `dictionary/**`

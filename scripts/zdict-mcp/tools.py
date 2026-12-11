@@ -2,7 +2,7 @@
 
 tk0 = shell + registration. Two things live here:
 
-1. The tool surface declared in `docs/plans/zdict-runtime/design-overview.md` §6
+1. The tool surface declared in ADR 0003
    (12 tools), each with an MCP ``inputSchema`` and a placeholder handler that
    returns a structured ``not_implemented`` result — never a silent success.
    The concrete handler logic lands in later tickets (tasks 2-9).
@@ -13,7 +13,7 @@ tk0 = shell + registration. Two things live here:
    ``check-dictionary.py``) and ``run_git``. tk0 wires these so later handlers
    plug in without touching the protocol loop; no tk0 handler calls them yet.
 
-Draft signatures: §6 marks them "签名待评审" — the schemas are structural
+Draft signatures: marked "签名待评审" at design time — the schemas are structural
 placeholders, not a frozen contract.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# --- reuse seams (stdlib only; ADR 0003 L46-47, spec L128-130) ---------------
+# --- reuse seams (stdlib only; ADR 0003) -------------------------------------
 
 # This package lives at <repo>/scripts/zdict-mcp/, so repo root is two up.
 # actor.py imports this single definition (no second REPO_ROOT to drift).
@@ -69,12 +69,12 @@ def check_gate(root, forbid_reviewed_by=False, extra_registered=None):
     **The single gate entry (tk3 / Q13).** This is the one hook the *append*
     (propose_*) and *review* (rebase_branch) paths call; CI invokes the very same
     validator directly as ``scripts/check-dictionary.py``. All three consumers
-    therefore share one truth — the runtime never forks a second checker (design
-    -overview L109 "不另造校验"); ``selftest-zdict-mcp.py`` mechanically holds
+    therefore share one truth — the runtime never forks a second checker (ADR
+    0003 "不另造校验"); ``selftest-zdict-mcp.py`` mechanically holds
     that invariant (CI verdict == this call, and no second validator exists).
 
     ``forbid_reviewed_by`` (tk4) is the tree-level proposal mode: a proposal that
-    carries or sets ``alignment.reviewed_by`` is illegal (strict, spec L131-133).
+    carries or sets ``alignment.reviewed_by`` is illegal (strict; ADR 0003).
     It is a *standalone tree / CI* tool. The **append (tk13) and rebase (tk19)**
     re-runs do NOT pass it — a branch tree is ``base + proposals`` and legitimately
     inherits signed senses, so those paths run default mode + ``extra_registered``
@@ -416,7 +416,7 @@ IMPLEMENTED_HANDLERS = {
 }
 
 
-# --- tool surface (§6). name / description / inputSchema. -------------------
+# --- tool surface. name / description / inputSchema. -------------------------
 
 _OBJECT = "object"
 
@@ -474,8 +474,8 @@ REBASE_BRANCH_SCHEMA = _schema({})
 OPEN_PR_SCHEMA = _schema({"actor": {"type": "string"}})
 
 TOOL_SPECS = [
-    # (name, category, description, inputSchema)  — category mirrors §6 读/写,
-    # the single source for the server's write-path actor gate (design-overview §6).
+    # (name, category, description, inputSchema)  — category mirrors the tool surface 读/写,
+    # the single source for the server's write-path actor gate (ADR 0003).
     ("lookup", "read", "Read a sense (word × domain): base content + pending proposals (actor/intent/⚠flags).", LOOKUP_SCHEMA),
     ("list_domain", "read", "List all senses in a domain with derived state.", LIST_DOMAIN_SCHEMA),
     ("scan", "read", "Scan a word across all domains (homograph disambiguation).", SCAN_SCHEMA),

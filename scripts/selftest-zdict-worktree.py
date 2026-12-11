@@ -1824,7 +1824,7 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk19c-") as tmp:
 # ===========================================================================
 # tk23 — the single seam: a full lifecycle driven ONLY through the MCP tool surface
 # ===========================================================================
-# spec L157-164 ("one new seam, the ideal"): every externally observable behavior —
+# ADR 0003 ("one new seam, the ideal"): every externally observable behavior —
 # propose/append gating (legal + illegal reviewed_by), read base+pending with
 # provenance (pending != aligned), divergent/stale via review_diff, the retract
 # tombstone, sync_base advance + recompute, and an only-caller rebase — exercised
@@ -1954,7 +1954,7 @@ with tempfile.TemporaryDirectory(prefix="zdict-tk23-") as tmp:
 # ===========================================================================
 # tk24 — reviewed_by-on-proposal rejection (reuses the single checker's rule)
 # ===========================================================================
-# F0 / spec L165-167: the runtime must reject a proposal that carries or SETS
+# F0 / ADR 0003: the runtime must reject a proposal that carries or SETS
 # alignment.reviewed_by, reusing the checker's existing "fabricated reviewed_by =
 # error" rule as the single spec of correctness — no forked validator. This block
 # pins the exact carry/set boundary and the deliberate seam split:

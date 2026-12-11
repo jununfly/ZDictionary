@@ -1,6 +1,6 @@
 """Proposal ledger = commit + trailers (tk10): propose_add / propose_revise.
 
-ADR 0003 / spec L111-122: a proposal **is** one commit on the actor's own branch,
+Per ADR 0003 (proposal ledger = commit + trailers): a proposal **is** one commit on the actor's own branch,
 append-only (never overwriting another actor's). Provenance travels as git
 **trailers** (no side files):
 
@@ -45,7 +45,7 @@ except ImportError:  # direct script run
     import flags  # type: ignore
     import worktree as wt  # type: ignore
 
-# The four proposal intents (ADR 0003 L39-40). add/revise landed in tk10, deprecate
+# The four proposal intents (ADR 0003). add/revise landed in tk10, deprecate
 # in tk11 (dual-track, tk5 structure), retract in tk12 (tombstone delete, tk6 gate).
 INTENTS = ("add", "revise", "deprecate", "retract")
 
@@ -95,8 +95,8 @@ def _gate_precheck(files, worktree_dir=None):
     ``alignment.reviewed_by`` is a **read-only field for proposals** (tk13, refined
     by tk11): a proposal must neither carry it (an ``add`` with a sign-off) nor set,
     change, or clear it. Writing a ``sense.json`` whose ``reviewed_by`` **equals the
-    branch's current value** is inheriting, not carrying/setting — spec L131-133
-    bans "carrying or setting", and deprecating a signed sense (ADR L73 "keeps the
+    branch's current value** is inheriting, not carrying/setting — ADR 0003
+    bans "carrying or setting", and deprecating a signed sense (ADR 0003 "keeps the
     files") legitimately rewrites the manifest while preserving the human sign-off.
     Comparison is against the worktree's on-branch version (the proposal's real
     parent), so a fresh/absent manifest counts as ``None``.
@@ -142,7 +142,7 @@ def _discard(worktree_dir, stage_path):
 
 
 def format_trailers(actor_str, intent, parent_base):
-    """The trailer footer block (spec L117-121), one ``Key: value`` per line."""
+    """The trailer footer block (ADR 0003), one ``Key: value`` per line."""
     return "\n".join(
         [
             f"Zdict-Actor: {actor_str}",
