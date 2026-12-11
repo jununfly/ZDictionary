@@ -26,6 +26,10 @@ before.
   role: primary
   authority-id: docs.adr.runtime-local-dict
   status: Accepted (runtime layer landed; overview.md/AGENTS.md updated to match)
+- [ADR 0004 — Vendored upstream attribution (no license granted)](zj-adr/0004-vendored-upstream-attribution.md)
+  role: primary
+  authority-id: docs.adr.upstream-attribution
+  status: Accepted (promoted from the build-run guardrail at zdict-runtime closeout)
 
 Operational agreements (supporting, no authority binding — registered so they
 are not unmapped):
@@ -54,8 +58,8 @@ Closeout evidence (supporting — record of a finished run, not a decision):
 Long-lived (durable):
 
 - `zj-adr` — one long-lived decision, its verdict and reasons. In use
-  (0001 sense-atomic-unit, 0002 alignment-model, 0003 runtime-local-dict
-  [Accepted]). This is where every "why we
+  (0001 sense-atomic-unit, 0002 alignment-model, 0003 runtime-local-dict,
+  0004 upstream-attribution [Accepted]). This is where every "why we
   chose X" fact lives.
 - `references` — lookup surface for current facts. In use (the i18n read/lookup
   rule). Schema/checker facts are owned by the code in `schema/` and `scripts/`,

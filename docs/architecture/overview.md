@@ -77,7 +77,7 @@ structure, and alignment lands only at the maintainer's human merge (ADR 0003).
 - **Upstream attribution is a standing boundary.** The vendored en prose is
   attribution-based, not license-granted (upstream has no LICENSE); the
   constraint and the Human's decision are recorded in
-  `docs/plans/dp-driven/build/guard-license.md` and the root README.
+  [ADR 0004](../zj-adr/0004-vendored-upstream-attribution.md) and the root README.
 - **Process fuel stays out of the durable tree.** The `zj-dp-driven` carrier
   under `docs/plans/dp-driven/` is gitignored; only its promoted decisions
   enter `docs/`.
