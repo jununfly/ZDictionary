@@ -1,0 +1,202 @@
+{
+  "repository": "ZDictionary",
+  "mode": "read-only-proposal",
+  "object_of_governance": {
+    "object": "docs",
+    "source": "derived",
+    "declared_by_default": true,
+    "declaration": null,
+    "exists": true
+  },
+  "pass_topic": "zdict-runtime",
+  "capability_boundary": {
+    "covers": "governance layer: doc-kind vocabulary, authority bindings, lifecycle categories, map integrity, drift validation, safe migration proposals; ontology design layer (Module D): entity/attribute/relation/rule modelling with decomposition and recomposition of a docs system",
+    "does_not_cover": [
+      "ontologies whose declared object is not a documentation system (e.g. a database schema, a runtime data model) — domain-specific capabilities own those"
+    ],
+    "alternatives": [
+      "a domain-specific ontology capability, selected by the Human when the declared object is not a documentation system"
+    ]
+  },
+  "map": "docs/README.md",
+  "map_origin": "explicit-pointer",
+  "inventory": {
+    "long_lived": {
+      "architecture": [
+        "docs/architecture/overview.md"
+      ],
+      "agreements": [
+        "docs/agreements/agent-workflow/domain.md",
+        "docs/agreements/agent-workflow/issue-tracker.md",
+        "docs/agreements/agent-workflow/triage-labels.md"
+      ],
+      "references": [
+        "docs/references/i18n-lookup.md"
+      ],
+      "zj-adr": [
+        "docs/zj-adr/0001-sense-is-the-atomic-unit.md",
+        "docs/zj-adr/0002-peer-originals-with-structural-alignment.md",
+        "docs/zj-adr/0003-runtime-local-dictionary-layer.md"
+      ]
+    },
+    "process_material": {
+      "plans": [
+        "docs/plans/dp-driven/build/dp_driven.html",
+        "docs/plans/dp-driven/build/dp_driven.mmd",
+        "docs/plans/dp-driven/build/guard-license.md",
+        "docs/plans/dp-driven/build/guard-signoff.md",
+        "docs/plans/dp-driven/build/guard-single-lang.md",
+        "docs/plans/dp-driven/build/metrics.md",
+        "docs/plans/dp-driven/build/obs-agents-ref.md",
+        "docs/plans/dp-driven/build/obs-category-list.md",
+        "docs/plans/dp-driven/build/process-summary.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F0-reviewed-by-human-only.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F1-no-db-single-sot.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F2-base-explicit-advance.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F3-append-only.md",
+        "docs/plans/dp-driven/zdict-runtime/tickets.md",
+        "docs/plans/zdict-runtime/design-overview.md",
+        "docs/plans/zdict-runtime/spec.md"
+      ]
+    },
+    "target_defined_categories": [
+      "evidence"
+    ],
+    "evidence_surfaces": [],
+    "root_entries": []
+  },
+  "canonical_preset": {
+    "available": true,
+    "path": "ZAgentic/skills/codebase-docs/zj-docs-ontology/references/canonical-preset.json",
+    "schema_version": "canonical-preset/v1",
+    "long_lived_categories": [
+      "methods",
+      "prds",
+      "architecture",
+      "agreements",
+      "designs",
+      "testing",
+      "benchmarks",
+      "references",
+      "zj-adr",
+      "ontology"
+    ],
+    "process_categories": [
+      "plans",
+      "specs",
+      "debriefs"
+    ]
+  },
+  "baseline": "head-roster",
+  "bootstrap": null,
+  "diagnostics": [],
+  "proposed_actions": [
+    {
+      "action": "review-process-material",
+      "targets": [
+        "docs/plans/dp-driven/build/dp_driven.html",
+        "docs/plans/dp-driven/build/dp_driven.mmd",
+        "docs/plans/dp-driven/build/guard-license.md",
+        "docs/plans/dp-driven/build/guard-signoff.md",
+        "docs/plans/dp-driven/build/guard-single-lang.md",
+        "docs/plans/dp-driven/build/metrics.md",
+        "docs/plans/dp-driven/build/obs-agents-ref.md",
+        "docs/plans/dp-driven/build/obs-category-list.md",
+        "docs/plans/dp-driven/build/process-summary.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F0-reviewed-by-human-only.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F1-no-db-single-sot.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F2-base-explicit-advance.md",
+        "docs/plans/dp-driven/zdict-runtime/findings/F3-append-only.md",
+        "docs/plans/dp-driven/zdict-runtime/tickets.md",
+        "docs/plans/zdict-runtime/design-overview.md",
+        "docs/plans/zdict-runtime/spec.md"
+      ],
+      "confirmation": "Human confirms any durable extraction and each deletion candidate"
+    }
+  ],
+  "mutations": [],
+  "read_paths": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "docs/README.md"
+  ],
+  "architecture_witness": {
+    "status": "not-declared",
+    "artifact": null,
+    "exists": false,
+    "fingerprint": null,
+    "expected_fingerprint": null
+  },
+  "checklist": {
+    "topic": "zdict-runtime",
+    "status": null
+  },
+  "graph_snapshot": {
+    "schema_version": "graph-snapshot/v1",
+    "nodes": [
+      {
+        "path": "docs/zj-adr/0001-sense-is-the-atomic-unit.md",
+        "role": "primary",
+        "authority-id": "docs.adr.sense-atomic-unit"
+      },
+      {
+        "path": "docs/zj-adr/0002-peer-originals-with-structural-alignment.md",
+        "role": "primary",
+        "authority-id": "docs.adr.alignment-model"
+      },
+      {
+        "path": "docs/zj-adr/0003-runtime-local-dictionary-layer.md",
+        "role": "primary",
+        "authority-id": "docs.adr.runtime-local-dict"
+      },
+      {
+        "path": "docs/agreements/agent-workflow/issue-tracker.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/agreements/agent-workflow/triage-labels.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/agreements/agent-workflow/domain.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/references/i18n-lookup.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/architecture/overview.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/evidence/zdict-runtime-closeout.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/evidence/zdict-runtime-process-summary.md",
+        "role": null,
+        "authority-id": null
+      },
+      {
+        "path": "docs/evidence/zdict-runtime-metrics.md",
+        "role": null,
+        "authority-id": null
+      }
+    ],
+    "edges": [],
+    "constraints": [
+      "authority-1:1: one authority-id binds to exactly one page (MAP_AUTHORITY_CONFLICT)",
+      "relation-vocabulary: closed set derived-from|supersedes|supports (MAP_RELATION_TYPE_INVALID)",
+      "edge-target: resolves to a map authority-id or an existing page (MAP_RELATION_DANGLING)",
+      "derived-only: nodes and edges come from the map; the snapshot is never a second declaration source"
+    ]
+  }
+}

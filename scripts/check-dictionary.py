@@ -21,10 +21,21 @@ Sense alignment state is DERIVED on read, never stored:
   - >=2 facets, structure ok, human signed off -> aligned
   - otherwise            -> pending        (legal in-progress state, not an error)
 
+A ``retract`` proposal deletes a unit's files on the actor branch, but the real
+removal lands only at maintainer merge (ADR 0003 tombstone). That means a branch
+can still ``see_also``-reference a unit it has already deleted, while that unit
+lives on in base. To keep such a tombstone appendable, the gate accepts a
+``extra_registered`` set (ids still registered in base); a reference into it is
+not a dangling-see_also error at append/review. The default (empty) keeps base/CI
+strict — after a merge drops a unit, a leftover reference to it IS an error.
+
 Usage:
   python3 scripts/check-dictionary.py            # human-readable, repo root
   python3 scripts/check-dictionary.py --json     # machine-readable report
   python3 scripts/check-dictionary.py --root DIR # check another tree (self-test)
+  python3 scripts/check-dictionary.py --forbid-reviewed-by DIR
+                                                 # proposal mode (tk4): any carried
+                                                 # reviewed_by is illegal
 """
 from __future__ import annotations
 import json
@@ -205,7 +216,26 @@ def sense_ids_present(DICT: Path):
     return ids
 
 
-def check(root: Path):
+def check(root: Path, *, forbid_reviewed_by=False, extra_registered=None):
+    """Structural gate over a dictionary tree.
+
+    ``forbid_reviewed_by`` (tk4) turns on **proposal mode**: the tree being checked
+    is a *proposal* (an actor branch), and a proposal that carries or sets
+    ``alignment.reviewed_by`` is illegal — the sign-off is the maintainer's human
+    act at merge (ADR 0002), never something a proposal can bring with it. The
+    default (False) keeps base/CI behaviour exactly as before, where a signed
+    multi-facet sense is the legal ``aligned`` state.
+
+    ``extra_registered`` (tk6) is the set of sense ids that are registered **in
+    base** even though they are absent from the tree under inspection. It exists
+    for the ``retract`` tombstone: a branch deletes a unit's files, but the real
+    removal lands only at merge, so a surviving facet's ``see_also`` may still
+    point at a base unit this branch already dropped. Such a reference is not an
+    error while it resolves against ``extra_registered``. A reference that exists
+    neither on disk nor in the base set is still a dangling ``see_also`` error.
+    The default (None) keeps base/CI strict — a merged-away unit leaves a genuine
+    dangling reference that must be reconciled.
+    """
     errors: list[str] = []
     infos: list[str] = []
     paths = resolve_paths(root)
@@ -213,6 +243,10 @@ def check(root: Path):
     schemas = load_schemas(SCHEMA_DIR)
     valid_domains, _ = load_domains(DOMAINS)
     present_ids = sense_ids_present(DICT)
+    # A see_also target resolves if it is on the checked tree OR still registered
+    # in base (a tombstone pending on this branch — ADR 0003, "真删仅 merge 落 base").
+    registered = present_ids if not extra_registered else (present_ids | set(extra_registered))
+
 
     if not DICT.is_dir():
         infos.append("no dictionary/ directory yet — nothing to check")
@@ -238,6 +272,11 @@ def check(root: Path):
             merr: list[str] = []
             _validate(mdoc, schemas["sense"], sid + "/sense.json", merr)
             errors.extend(merr)
+            if forbid_reviewed_by and (mdoc.get("alignment") or {}).get("reviewed_by"):
+                errors.append(
+                    f"{sid}/sense.json: proposal carries alignment.reviewed_by — "
+                    "reviewed_by is human-only; a proposal must never carry or set it (ADR 0002)"
+                )
 
             # id / domain / path coherence
             if mdoc.get("id") != sid:
@@ -272,6 +311,19 @@ def check(root: Path):
                     f"{sid}: sense.langs {sorted(declared_langs)} != facet files {sorted(disk_langs)}"
                 )
 
+            # deprecation is dual-track (tk5, design Q14): the machine signal lives
+            # in sense.json (`deprecated`), the human guidance in EVERY facet's
+            # **Avoid:** section. The two cannot disagree — a deprecated sense whose
+            # facet carries no Avoid guidance is an error.
+            _dep = mdoc.get("deprecated")
+            if isinstance(_dep, dict) and _dep.get("reason"):
+                for lang, (fdoc, body, _md) in facets.items():
+                    if not _markers(body)["avoid"]:
+                        errors.append(
+                            f"{sid}/{lang}.md: sense is deprecated but this facet has no "
+                            "**Avoid:** guidance (a deprecation must steer readers)"
+                        )
+
             # each facet: sense==id, lang==stem, word==equivalents[lang]
             for lang, (fdoc, _body, _md) in facets.items():
                 if fdoc.get("sense") != sid:
@@ -284,9 +336,9 @@ def check(root: Path):
                     errors.append(
                         f"{sid}/{lang}.md: word {fdoc.get('word')!r} != equivalents[{lang}] {eq[lang]!r}"
                     )
-                # see_also targets resolve
+                # see_also targets resolve (on disk, or still registered in base — tk6)
                 for ref in fdoc.get("see_also", []) or []:
-                    if ref not in present_ids:
+                    if ref not in registered:
                         errors.append(f"{sid}/{lang}.md: see_also target {ref!r} not a registered sense")
 
             derived = derive_alignment(sid, facets, mdoc, errors)
@@ -325,10 +377,11 @@ def derive_alignment(sid, facets, mdoc, errors):
 
 def main(argv):
     as_json = "--json" in argv
+    forbid = "--forbid-reviewed-by" in argv  # tk4: proposal mode (rebase re-run)
     root = Path(__file__).resolve().parent.parent
     if "--root" in argv:
         root = Path(argv[argv.index("--root") + 1]).resolve()
-    errors, infos = check(root)
+    errors, infos = check(root, forbid_reviewed_by=forbid)
     if as_json:
         print(json.dumps({"ok": not errors, "errors": errors, "senses": infos}, ensure_ascii=False, indent=2))
     else:

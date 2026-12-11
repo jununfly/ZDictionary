@@ -22,6 +22,14 @@ before.
 - [ADR 0002 — Peer originals with structural alignment](zj-adr/0002-peer-originals-with-structural-alignment.md)
   role: primary
   authority-id: docs.adr.alignment-model
+- [ADR 0003 — Runtime local dictionary layer over git](zj-adr/0003-runtime-local-dictionary-layer.md)
+  role: primary
+  authority-id: docs.adr.runtime-local-dict
+  status: Accepted (runtime layer landed; overview.md/AGENTS.md updated to match)
+- [ADR 0004 — Vendored upstream attribution (no license granted)](zj-adr/0004-vendored-upstream-attribution.md)
+  role: primary
+  authority-id: docs.adr.upstream-attribution
+  status: Accepted (promoted from the build-run guardrail at zdict-runtime closeout)
 
 Operational agreements (supporting, no authority binding — registered so they
 are not unmapped):
@@ -33,17 +41,25 @@ are not unmapped):
 References (supporting lookup surfaces):
 
 - [Lookup & i18n fallback rule](references/i18n-lookup.md)
+- [ZDict runtime spec](references/zdict-runtime.md)
 
 Architecture (supporting — what the system is, not why):
 
 - [Architecture overview](architecture/overview.md)
+
+Closeout evidence (supporting — record of a finished run, not a decision):
+
+- [zdict-runtime closeout record](evidence/zdict-runtime-closeout.md)
+- [zdict-runtime process summary](evidence/zdict-runtime-process-summary.md)
+- [zdict-runtime metrics report](evidence/zdict-runtime-metrics.md)
 
 ## Categories
 
 Long-lived (durable):
 
 - `zj-adr` — one long-lived decision, its verdict and reasons. In use
-  (0001 sense-atomic-unit, 0002 alignment-model). This is where every "why we
+  (0001 sense-atomic-unit, 0002 alignment-model, 0003 runtime-local-dict,
+  0004 upstream-attribution [Accepted]). This is where every "why we
   chose X" fact lives.
 - `references` — lookup surface for current facts. In use (the i18n read/lookup
   rule). Schema/checker facts are owned by the code in `schema/` and `scripts/`,
@@ -52,6 +68,10 @@ Long-lived (durable):
   tracker, triage labels, documentation entry points). The zh↔en alignment
   contract is a decision, so it lives in `zj-adr` (0002), not here.
 - `architecture` — what the system now is. In use (the overview page).
+- `evidence` — durable record of a finished `zj-dp-driven` run (closeout + process-summary +
+  metrics). In use (`zdict-runtime`). Where a closeout record is a one-run account, the adopted
+  `zj-retros` category remains the intended long-term home for reflective retrospectives; naming
+  is reconciled in a later knowledge pass.
 
 Process material (not durable):
 

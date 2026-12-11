@@ -36,6 +36,40 @@ failing check.
    python3 skills/codebase-docs/zj-docs-ontology/scripts/docs_governance.py . --validate
    ```
 
+## Two ways to contribute
+
+There are two distinct paths; pick the one that matches what you are doing.
+
+- **Edit the repo directly** (a human, or an agent with commit rights on a
+  branch). Change `dictionary/**`, run the checks above, open a PR. This is the
+  path above.
+- **Propose at runtime via the local MCP layer** (ADR 0003). While working on
+  some task, an agent can read senses (`lookup`/`scan`/…) and file **gated
+  proposals** — `propose_add` / `propose_revise` / `propose_deprecate` /
+  `propose_retract` — which land as append-only commits on **your own actor
+  branch** (`ZDICT_ACTOR`), never on `zdict/base` or `main`. A retract is a
+  tombstone (branch-local delete; real removal lands only at merge). `open_pr`
+  pushes your branch and renders the `|unit|base|diff|` table.
+
+  Hard rules on this path, mirroring the content gate:
+
+  - The MCP shell **reuses the same `check-dictionary.py`** — it never forks a
+    second validator. A proposal that fails the structural gate is rejected at
+    append and your branch HEAD never moves.
+  - A proposal **must never carry or set `alignment.reviewed_by`**. The gate
+    judges structure only; `reviewed_by` and the **merge** remain the
+    maintainer's human act (ADR 0002 / ADR 0003). Never "align" a term yourself.
+  - Divergence (`divergent` / `stale`) is only **flagged**, never auto-resolved;
+    you re-propose against the new base, and `rebase_branch` is **explicit only**
+    — it never fires on its own and never force-moves base.
+
+  The runtime's own selftests prove all of this:
+
+  ```sh
+  python3 scripts/selftest-zdict-mcp.py       # transport + registration + write gate
+  python3 scripts/selftest-zdict-worktree.py  # git seam: proposals, gate, base sync, rebase
+  ```
+
 ## Layout & tools (single homes)
 
 - `domains.json` — the controlled domain vocabulary. A sense's `domain` must be a
@@ -45,6 +79,9 @@ failing check.
   not in prose.
 - `scripts/check-dictionary.py` — the one structural gate (also derives sense state).
 - `scripts/gen-index.py` — writes `index/<word>.md` disambiguation pages (derived, committed).
+- `scripts/zdict-mcp/` — the runtime layer (ADR 0003): a stdio MCP shell over git for
+  local read + gated proposal write. It reuses `check-dictionary.py`; it adds no
+  database and no second source of truth.
 - `docs/references/i18n-lookup.md` — the read / facet-fallback rule.
 
 ## Agent skills
@@ -68,3 +105,4 @@ The five canonical roles map to same-named labels (`needs-triage`, `needs-info`,
 
 - [ADR 0001 — The sense is the atomic unit](docs/zj-adr/0001-sense-is-the-atomic-unit.md)
 - [ADR 0002 — Peer originals with structural alignment](docs/zj-adr/0002-peer-originals-with-structural-alignment.md)
+- [ADR 0003 — Runtime local dictionary layer over git](docs/zj-adr/0003-runtime-local-dictionary-layer.md)

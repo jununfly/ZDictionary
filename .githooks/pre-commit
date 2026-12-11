@@ -3,4 +3,7 @@
 #   git config core.hooksPath .githooks
 # The authoritative gate is the `check` GitHub Actions workflow — this hook is a
 # convenience so an agent/human catches a break before pushing.
+# The runtime MCP layer (ADR 0003) reuses this exact script as its single append
+# gate (scripts/zdict-mcp/tools.check_gate -> check-dictionary.py), so editing
+# the repo directly here is held by the same check a proposal would face.
 exec python3 scripts/check-dictionary.py

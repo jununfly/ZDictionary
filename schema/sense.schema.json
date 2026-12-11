@@ -41,6 +41,17 @@
         "reviewed_by": { "type": ["string", "null"] },
         "reviewed_on": { "type": ["string", "null"], "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" }
       }
+    },
+    "deprecated": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["reason"],
+      "description": "Soft deprecation (Q14 / design L93, ADR 0003): the sense stays in the dictionary but is marked obsolete. Unit-level machine signal — absent/null means not deprecated; the human-facing steering lives in every facet's **Avoid:** section, and the checker enforces the two cannot disagree (a deprecated sense must have Avoid guidance in EVERY facet). Optional field: existing senses need no migration.",
+      "properties": {
+        "since": { "type": ["string", "null"], "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" },
+        "replacement": { "type": ["string", "null"], "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
     }
   }
 }

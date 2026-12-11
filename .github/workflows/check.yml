@@ -18,3 +18,11 @@ jobs:
       # gate-of-the-gate: the checker must still reject bad input
       - name: selftest-checker
         run: python3 scripts/selftest-check-dictionary.py
+      # runtime layer (ADR 0003): the MCP shell reuses the SAME check-dictionary.py
+      # as its single gate (tk3) — these selftests assert that reuse and drive the
+      # git seam (proposals, append gate, base sync, rebase) against throwaway
+      # temp repos, never the checkout.
+      - name: selftest-zdict-mcp
+        run: python3 scripts/selftest-zdict-mcp.py
+      - name: selftest-zdict-worktree
+        run: python3 scripts/selftest-zdict-worktree.py

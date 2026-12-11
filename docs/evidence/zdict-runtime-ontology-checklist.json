@@ -1,0 +1,65 @@
+{
+  "topic": "zdict-runtime",
+  "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36",
+  "steps": [
+    {
+      "step": 1,
+      "status": "pending",
+      "artifact": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36"
+    },
+    {
+      "step": 2,
+      "status": "pending",
+      "artifact": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36"
+    },
+    {
+      "step": 3,
+      "status": "pending",
+      "artifact": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36"
+    },
+    {
+      "step": 4,
+      "status": "pending",
+      "artifact": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36"
+    },
+    {
+      "step": 5,
+      "status": "pending",
+      "artifact": "architecture-validator.txt",
+      "fingerprint": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36"
+    },
+    {
+      "step": "action-1",
+      "status": "pending",
+      "artifact": null,
+      "confirmation_id": "683d8d94e1793ba1f5ce8ff349ceb0fb2fd0cc6f2036f58e7ecd42bbf4555e36",
+      "action": {
+        "action": "review-process-material",
+        "targets": [
+          "docs/plans/dp-driven/build/dp_driven.html",
+          "docs/plans/dp-driven/build/dp_driven.mmd",
+          "docs/plans/dp-driven/build/guard-license.md",
+          "docs/plans/dp-driven/build/guard-signoff.md",
+          "docs/plans/dp-driven/build/guard-single-lang.md",
+          "docs/plans/dp-driven/build/metrics.md",
+          "docs/plans/dp-driven/build/obs-agents-ref.md",
+          "docs/plans/dp-driven/build/obs-category-list.md",
+          "docs/plans/dp-driven/build/process-summary.md",
+          "docs/plans/dp-driven/zdict-runtime/findings/F0-reviewed-by-human-only.md",
+          "docs/plans/dp-driven/zdict-runtime/findings/F1-no-db-single-sot.md",
+          "docs/plans/dp-driven/zdict-runtime/findings/F2-base-explicit-advance.md",
+          "docs/plans/dp-driven/zdict-runtime/findings/F3-append-only.md",
+          "docs/plans/dp-driven/zdict-runtime/tickets.md",
+          "docs/plans/zdict-runtime/design-overview.md",
+          "docs/plans/zdict-runtime/spec.md"
+        ],
+        "confirmation": "Human confirms any durable extraction and each deletion candidate"
+      }
+    }
+  ]
+}
