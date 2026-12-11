@@ -52,6 +52,12 @@ Route chosen: **promote the closeout record + process-summary + metrics to durab
 (gitignored, unreferenced) — no whole-directory wipe.** This preserves "过程即燃料": only the
 referenced durable markdown persists.
 
+> **Update (2026-12-11):** the subsequent `review-process-material` pass (see the disposition
+> section below) removed the on-disk carrier `.md` too, and extracted the plan docs
+> (`spec.md` / `design-overview.md`) into their durable homes. The carrier `tickets.md` /
+> `findings/F0–F3.md` content is triple-covered (git history + process-summary + ADR 0003), so their
+> removal loses nothing durable.
+
 ## Mechanical gate trail
 
 The `.governed.json` marker (consumed by `closeout delete`) records:
@@ -79,8 +85,9 @@ Two honest reasons this is NOT a green "complete" pass:
    witness is legitimately absent. Dropping a placeholder to force green is exactly the
    self-attestation the design forbids — not done.
 2. **`action-1` = `review-process-material`** lists 16 targets (the stale `dp-driven/build/` run
-   zone, the `zdict-runtime` carrier md, plus `design-overview.md` / `spec.md`) and its own clause
-   requires a Human to confirm each durable extraction and each deletion candidate. Not executed.
+   zone, the `zdict-runtime` carrier md, plus `design-overview.md` / `spec.md`). Its clause requires
+   a Human to confirm each durable extraction and each deletion candidate — which was done, and the
+   pass was executed on 2026-12-11 (see the disposition section below).
 
 Bundle version skew: the skill-discovery install copy was `docs_governance.py` = 1540 lines and its
 path rotated away between sessions; this pass ran the repo checkout copy = 1975 lines (repo ahead of
@@ -102,3 +109,36 @@ the installed snapshot). Noted as a separate consistency observation, not acted 
   A full signed pass would use `--proposal --topic zdict-runtime --emit-checklist`.
 - The repo map's adopted closeout category is `zj-retros`; this run followed the standing
   project precedent of `docs/evidence/`. Naming can be reconciled in a later knowledge pass.
+
+## Review-process-material disposition (executed 2026-12-11)
+
+The ontology checklist's `action-1` (`review-process-material`) was executed after Human
+per-item confirmation. Outcome by group:
+
+- **`zdict-runtime` plan docs → extracted then retired.** `spec.md` durable sections promoted to
+  `docs/references/zdict-runtime.md`; the non-duplicative residue of `design-overview.md`
+  (Q1–Q22 ledger + rejected-alternatives) folded into ADR 0003 (§3 glossary and §7 v2 were already
+  covered by ADR 0003). Both plan files then removed (recoverable — they are gone from the working
+  tree, never committed on any durable path). Committed code refs to them collapsed to a single
+  "ADR 0003" anchor.
+- **`zdict-runtime` carrier md removed.** `tickets.md` and `findings/F0–F3.md` deleted (gitignored,
+  Trash-recoverable). Their value lives in git history + `zdict-runtime-process-summary.md` + ADR 0003.
+- **`build/` (a *different*, never-closed run — "ZDictionary 一期", 2026-12-06).** Its guardrails were
+  dispositioned individually:
+  - `guard-license.md` → promoted to **ADR 0004** (the tracked README/overview cited this gitignored
+    file as the detailed record of a live boundary — a latent dangling pointer, now fixed).
+  - `guard-single-lang.md` → deleted; its rule ("single facet = `single-lang`, legal") is already
+    authoritative in ADR 0002.
+  - `guard-signoff.md` → deleted; a pure pointer with no unique content and no inbound references.
+  - `dp_driven.html` / `.mmd` → deleted; dangling views of a carrier whose `sqlite` is already gone.
+  - `obs-agents-ref.md` / `obs-category-list.md` → deleted; superseded observation notes.
+
+**一期-run disposition note (hand-written, NOT a generated snapshot).** No `process-summary` /
+`metrics` was produced for the 一期 run, and none can be faithfully reconstructed: those two exports
+are `closeout summary` / `closeout metrics` read out of the carrier `dp_driven.sqlite`, which no
+longer exists for that run. Fabricating a hand-written stand-in and labeling it a snapshot would be
+exactly the "self-attestation yet false" failure the design forbids, so it is deliberately **not**
+done. What is verifiable from surviving evidence: the 一期 run's three guardrails were all resolved
+into durable homes (ADR 0004 license boundary, ADR 0002 single-lang rule, signoff → superseded by the
+human-only `reviewed_by` rule already in ADR 0002/0003), and its build-phase content is in git
+history. The `build/` process zone is otherwise cleared.
